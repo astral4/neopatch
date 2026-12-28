@@ -6,6 +6,7 @@
 #![allow(dead_code, unused_features, unused_imports, unused_macros, unused_macro_rules)]
 
 mod fnptr;
+mod hooks;
 mod modules;
 mod untrusted;
 
