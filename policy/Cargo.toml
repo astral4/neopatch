@@ -1,0 +1,13 @@
+[package]
+name = "neopatch_policy"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+description = "Logic for neopatch without unsafe code or system calls"
+readme.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

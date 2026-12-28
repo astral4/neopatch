@@ -4,9 +4,93 @@ All notable changes to neopatch will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Support for the Steam releases of Touhou 9 through Touhou 20.
+- Support for Touhou 9 ~ Phantasmagoria of Flower View (`th09.exe v1.50a`).
+- Support for Touhou 14.3 ~ Impossible Spell Card (`th143.exe v1.00a`).
+- Support for Touhou 16.5 ~ Violet Detector (`th165.exe v1.00a`).
+- Support for Touhou 18.5 ~ 100th Black Market (`th185.exe v1.00a`).
+- Support for Touhou 19 ~ Unfinished Dream of All Living Ghost (`th19.exe v1.10c`).
+- `[framerate] draw_interval` controls how often frames are drawn. This replaces the drawing interval (描画間隔) set in `custom.exe`.
+- `[display] mode = Borderless` for all games, consisting of a window covering a monitor with the game scaled inside. The monitor is the one that `[window] x` and `[window] y` would place the window on, which is the main monitor when both are unset.
+- `[display] scaling` controls how the picture fills a screen or window of a different size.
+- Alt+Enter switches between the `Windowed` and `Borderless` display modes while the game runs under either one. Maximizing the window also switches from `Windowed` to `Borderless`. Alt+Enter has no effect under the `Fullscreen` display mode.
+- Windows can be resized to any shape by dragging their border. The picture follows the new area and is placed according to `[display] scaling`.
+- `[window] frame = Frameless` window gestures: while holding Alt, drag the picture to move, drag an edge to resize, and double-click to maximize. Maximize in the window menu also works.
+
 ### Changed
 
+- The minimum supported versions are now Windows 10 version 1803, Wine 10, and Proton 10.
+- All games are now unified under a single `dinput8.dll` and `neopatch.ini`. Releases no longer have one folder per game.
+- A program that is not recognized as a supported game no longer gets a session log folder.
+- Unknown keys, invalid values and otherwise-malformed lines are now logged as warnings instead of being ignored silently.
+- Configuration values can no longer be quoted.
+- In configuration files, `;` or `#` now starts a comment only at the start of a line, after a space, or after a tab. For example, `mode = Windowed ; note` works, but `game_fps = 120;note` is an invalid value.
+- `replay_skip_fps` now defaults to 480 instead of 240.
+- `[display] mode = Fullscreen` now uses exclusive fullscreen at the desktop's resolution and refresh rate, with the game scaled inside according to `[display] scaling`. Previously, the monitor was switched to the game's resolution.
+- `[window] frame` now defaults to `Framed` instead of `Frameless`.
+- When window position is unset (i.e. `[window] x` and `[window] y` are unset), the window is now centered on the main monitor instead of being placed by the system.
+- Window sizes and positions are now in physical pixels.
+- When a framed window is moved to a monitor with a different display scale, or its monitor's display scale changes, its picture area keeps its size in physical pixels. Only the title bar and borders change size.
+- An invalid position (e.g. one not corresponding to any monitor location) is now ignored.
+- When one window dimension is unset (i.e. `[window] width` xor `[window] height` are unset), the unset dimension defaults to preserving a 4:3 aspect ratio. For example, `height = 720` alone yields a 960x720 window. Previously, the unset dimension defaulted to the game's resolution on its axis.
+- When a window is too large, it is scaled down to fit in the available space while preserving aspect ratio.
+- Touhou 18 through Touhou 20 no longer put their window in the always-on-top layer while it has focus and take it out when it loses focus. The behavior now follows `[window] always_on_top`.
+- Touhou 6 and Touhou 7 now continue running when their window loses focus, like the other games. Previously, they froze until the window had focus again.
+- For Touhou 6 through Touhou 10, pressing Alt or F10 on its own no longer freezes the game in the window menu until Esc is pressed. Alt+Space no longer opens the window menu.
+- `Windowed` and `Borderless` display modes now present with Direct3D 9Ex's flip model (`D3DSWAPEFFECT_FLIPEX`), falling back to the previous blit model (`D3DSWAPEFFECT_DISCARD`).
+- Lower input latency: neopatch now waits for the next tick right after the game finishes a frame, instead of just before showing it. The game reads input after the wait and the frame is shown as soon as it is drawn. This means the input in a frame is no longer an entire frame old when the frame reaches the screen.
+- After a stall, the game now continues at its normal pace instead of running the missed ticks back-to-back to catch up. However, if not every tick is drawn (i.e. the game runs faster than the display can show or `draw_interval` is above 1), up to one drawn frame's worth of ticks is still caught up to prevent the game from slowing down.
+- neopatch now wakes 1 ms before each tick and spins until the tick is due (previously 0.2 ms). This keeps ticks on time with the high-resolution timers on Windows 11.
+- Whenever the game runs faster than the display can show, only about one frame per display refresh is drawn and presented. The game still runs every tick.
+- If supported by the system, under the `Windowed` and `Borderless` display modes, frames are now shown through DXGI with tearing allowed.
+- With DXGI, picture scaling uses a custom shader for consistent results across graphics drivers.
 - Touhou 11 through Touhou 20 now always render to a 32-bit back buffer, ignoring the 16-bit color option in `custom.exe`.
+- Session logs are now kept per game. Folders are named `YYYYMMDD_HHMMSS_p<pid>_<game>`, with the date and time in UTC. Each game keeps its last 10 sessions, including the current one. Logs go to `neopatch_logs` in the game folder, falling back to `neopatch_logs` in `%LOCALAPPDATA%` and then in `%TEMP%`.
+- Crash minidumps are now written when Windows reports heap corruption.
+- Crash minidumps are no longer written for exceptions handled by the game itself, only for crashes and faults inside neopatch.
+- A crash minidump's file name now includes its session folder's name.
+- If writing one of neopatch's patches fails, every patch already written is now undone and the game runs without neopatch. Previously, the game was terminated.
+- Pressing Ctrl+C again now terminates the game if it has not closed within 3 seconds of the first Ctrl+C.
+
+### Fixed
+
+- Games now handle display scaling themselves, so the game window is no longer enlarged and blurred on a display scaled above 100%.
+- Replay fast-forward and slow motion controls no longer apply in a replay's pause menu.
+- D-pad input now also works on controllers read through winmm, such as one plugged in after the game has started.
+- Pressing Ctrl+C after the game has started closing on its own and its window is gone no longer immediately terminates the game.
+- Managed-pool textures that a game creates empty now start as transparent. Previously, lines of text could show uncleared fragments of other pictures underneath.
+- Under Wine, Touhou 6's loading screen is no longer replaced by a white window while the game starts.
+- Touhou 9 now works from a folder with a long path (up to 259 bytes). Previously, it corrupted score and configuration file names from paths of about 137 bytes, and failed to start from 141 bytes.
+- Replay fast-forwarding in Touhou 10 now runs at `replay_skip_fps`. Previously the game's own fast-forward stacked on top of neopatch's, causing the replay to run several times faster.
+- A bug in Touhou 10 through Touhou 19 where the music stream's fade state was read before initialization.
+- A bug in Touhou 16.5's photo result screen where data was written past the end of a memory block.
+- In Touhou 17, Touhou 18 and Touhou 20, the music is now resynced with a replay when it returns to normal speed after fast-forwarding or slow motion.
+
+### Removed
+
+- `[display] refresh_rate`. `[display] mode = Fullscreen` uses the desktop's refresh rate.
+- `[window] frame = Borderless`. Use `[window] frame = Frameless` instead.
+- `[process] priority` and `[process] affinity_mask`. Use an external application instead.
+- `[log] log_dir`, `[log] sessions_to_keep` and `[log] level = trace`.
+- neopatch's own screenshot writer.
+
+### Known issues
+
+- The Mode entry of the Option menu in Touhou 6 through 9.5 and 18 through 20 is shown but does nothing. Set the mode in `neopatch.ini`.
+- In Touhou 6 through 8, if DirectInput (DirectInputを使用しない) is turned off in `custom.exe`, a key held while switching to another window stays held until it is pressed again.
+- thcrap's Direct3D features (e.g. translator notes) do not work while neopatch is active.
+- thprac assumes the game picture fills the entire window, so neopatch's letterboxing causes the drawn cursor to be offset from its true position. This can be avoided with `[display] scaling = Stretch`.
+- thprac versions 2.3.1.1 and earlier force 4:3 aspect ratio, causing frameless windows to be slightly too tall after dragging edges.
+- Frame skipping (used whenever the tick rate is above the display's refresh rate) does not follow a variable-refresh display.
+- With several monitors, lowering the resolution of the game's monitor outside the game (e.g. in the desktop settings) can move a game using the `Borderless` display mode to a neighboring monitor. To move it back, press Alt+Enter, move the window onto the original monitor, then press Alt+Enter again.
+- Under Wine, using Wine's own Wayland driver:
+  - `[window] x` and `[window] y` cannot set window position.
+  - Alt+double-click does not maximize a `[window] frame = Frameless` window.
+  - The cursor can stay hidden after leaving the `Borderless` display mode until the pointer leaves the window and returns.
+  - If a game using the `Fullscreen` display mode is switched away via Alt+Tab, pressing Alt+Tab again does not switch back.
+- Under the `Fullscreen` display mode under Windows and all display modes under Wine, tools that hook Direct3D 9's `EndScene` run twice per frame.
 
 ## [0.12.1] - 2026-08-14
 
@@ -32,7 +116,7 @@ All notable changes to neopatch will be documented in this file.
 
 ### Changed
 
-- Pressing Ctrl-C while a quit is already in progress now prints a hint to the launching terminal instead of being absorbed silently.
+- Pressing Ctrl+C while a quit is already in progress now prints a hint to the launching terminal instead of being absorbed silently.
 - A patch write that fails read-back verification now terminates the game immediately with a logged error instead of continuing partially patched.
 - The number of crash minidumps written per session is no longer capped.
 - Screenshot capture performance has been optimized.
@@ -67,7 +151,7 @@ All notable changes to neopatch will be documented in this file.
 ### Fixed
 
 - Touhou 10 through Touhou 18 now select the game's intended Japanese font and show dialog text without mojibake on non-Japanese system locales.
-- Ctrl-C signals are now handled properly and trigger graceful termination instead of writing crash minidumps.
+- Ctrl+C signals are now handled properly and trigger graceful termination instead of writing crash minidumps.
 
 ## [0.10.0] - 2026-07-30
 

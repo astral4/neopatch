@@ -1,0 +1,5 @@
+[toolchain]
+channel = "nightly-2026-12-27"
+components = ["rust-src", "clippy", "rustfmt", "rust-analyzer"]
+targets = ["i686-pc-windows-gnu"]
+profile = "minimal"

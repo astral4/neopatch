@@ -1,0 +1,87 @@
+; neopatch configuration. Place this file next to the game executable and name it "neopatch.ini".
+; All keys are optional and will fall back to default values.
+; Section names, key names, and values are case-insensitive.
+; ";" or "#" following whitespace starts a comment, causing the rest of the line to be ignored.
+; When using neopatch, the settings in this file replace the game's own display, window, drawing interval,
+; latency, and color depth settings. The game's other settings in its .cfg file (set by custom.exe) still apply.
+
+[framerate]
+; For the three rates below: higher rates speed up the game, but not its music.
+; 0 completely uncaps the tick rate and makes the game run as fast as your CPU and GPU can handle.
+
+; Tick rate in normal gameplay. Default: 60
+game_fps = 60
+
+; Tick rate while fast-forwarding through replays. Default: 480
+replay_skip_fps = 480
+
+; Tick rate while slowing down in replays. Default: 30
+replay_slow_fps = 30
+
+; Drawing interval.
+; Default: 1
+;   1    - draw every tick
+;   2    - draw every second tick
+;   3    - draw every third tick
+draw_interval = 1
+
+
+[display]
+; Display mode. Default: Windowed
+;   Windowed      - window sized by [window] width and height
+;   Fullscreen    - exclusive fullscreen at the desktop resolution, with the game scaled inside
+;   Borderless    - window covering the monitor that [window] x and y place the window on
+;                   (the main monitor when both are unset), with the game scaled inside
+mode = Windowed
+
+; Game resolution for Touhou 14 onward. Default: 1280x960
+;   640x480
+;   960x720
+;   1280x960
+resolution = 1280x960
+
+; Game picture resizing strategy. Default: Fit
+;   Fit        - use the largest size that preserves a 4:3 aspect ratio, with bars where the area is wider or taller
+;   Integer    - use the largest integer multiple size; if none exists, fall back to Fit
+;   Stretch    - stretch to cover the entire area
+scaling = Fit
+
+
+[window]
+; [window] position, size, and frame are ignored when using [display] mode = Fullscreen.
+; They describe the window that Alt+Enter switches to when using [display] mode = Borderless.
+
+; Position of the top-left window corner in physical pixels from the main monitor's top-left corner.
+; Negative values reach a monitor to the left or above. When both are unset, the window is centered on the main monitor.
+; When only one is set, the other defaults to 0. Values corresponding to invalid positions are ignored. Default: unset
+x =
+y =
+
+; Size of the window's picture area in physical pixels. When both are unset, the size is the game's resolution.
+; When only one is set, the other is set to yield a 4:3 aspect ratio.
+; Too-large windows are resized to fit while preserving aspect ratio. Default: unset
+width =
+height =
+
+; Window styling. Default: Framed
+;   Framed       - title bar with minimize/maximize/close buttons
+;   Frameless    - no title bar or border, but minimize/maximize/close still works
+frame = Framed
+
+; Whether to keep the game window above all other windows. Default: false
+always_on_top = false
+
+
+[input]
+; Treat a controller's D-pad (POV hat) as movement input. This can be disabled if you already remap controller inputs
+; or the analog stick stops responding while the D-pad is held. Default: true
+dpad = true
+
+[log]
+; Log verbosity. Each level includes all higher-priority levels. Default: info
+;   off
+;   error
+;   warn
+;   info
+;   debug
+level = info

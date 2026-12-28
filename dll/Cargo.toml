@@ -1,0 +1,22 @@
+[package]
+name = "neopatch_dll"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+description = "dinput8.dll proxy for neopatch"
+readme.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "dinput8"
+crate-type = ["cdylib"]
+
+[dependencies]
+neopatch_platform = { path = "../platform" }
+windows-sys = { workspace = true }
+
+[lints]
+workspace = true
+

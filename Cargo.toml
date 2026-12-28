@@ -1,76 +1,64 @@
+cargo-features = ["panic-immediate-abort"]
+
 [workspace]
 resolver = "3"
-members = [
-    "neopatch_core",
-    "neopatch_th06",
-    "neopatch_th07",
-    "neopatch_th08",
-    "neopatch_th095",
-    "neopatch_th10",
-    "neopatch_th11",
-    "neopatch_th12",
-    "neopatch_th125",
-    "neopatch_th128",
-    "neopatch_th13",
-    "neopatch_th14",
-    "neopatch_th15",
-    "neopatch_th16",
-    "neopatch_th17",
-    "neopatch_th18",
-    "neopatch_th20",
-]
+members = ["dll", "platform", "policy"]
+default-members = ["policy"]
 
 [workspace.package]
 version = "0.12.1"
 authors = ["Kyle Chen"]
 edition = "2024"
-rust-version = "1.95"
 readme = "README.md"
 repository = "https://github.com/astral4/neopatch"
 license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
-png = { version = "0.18", default-features = false }
+foldhash = { version = "0.2", default-features = false }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
-tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }
-windows = { version = "0.62", default-features = false, features = [
+windows = { version = "0.101", default-features = false, features = [
     "Win32_Devices_HumanInterfaceDevice",
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Direct3D9",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
 ] }
-windows-numerics = { version = "0.3", default-features = false }
-windows-sys = { version = "0.61", features = [
-    "Wdk_Foundation",
-    "Wdk_System_Threading",
+windows-numerics = { version = "0.101", default-features = false }
+windows-sys = { version = "0.101", features = [
+    "Wdk_Storage_FileSystem",
+    "Wdk_System_SystemServices",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Gdi",
     "Win32_Media",
+    "Win32_Media_Multimedia",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
     "Win32_System_Diagnostics_Debug",
-    "Win32_System_Diagnostics_ToolHelp",
-    "Win32_System_IO",
     "Win32_System_Kernel",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Performance",
     "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
-    "Win32_System_WindowsProgramming",
     "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
 
 [workspace.lints.rust]
-ffi_unwind_calls = "warn"
+ambiguous_negative_literals = "deny"
+deprecated_in_future = "deny"
+ffi_unwind_calls = "deny"
 improper_ctypes = "deny"
 improper_ctypes_definitions = "deny"
 let_underscore_drop = "deny"
@@ -78,43 +66,47 @@ macro_use_extern_crate = "deny"
 meta_variable_misuse = "deny"
 missing_abi = "deny"
 non_ascii_idents = "forbid"
-non_local_definitions = "warn"
-nonstandard_style = { level = "deny", priority = -1 }
+nonstandard_style = { level = "deny", priority = 1 }
+raw_borrows_via_references = "deny"
+redundant_imports = "deny"
 redundant_lifetimes = "deny"
-rust_2018_idioms = { level = "deny", priority = -1 }
+rust_2018_idioms = { level = "deny", priority = 1 }
 trivial_casts = "deny"
 trivial_numeric_casts = "deny"
 unit_bindings = "deny"
 unreachable_pub = "deny"
 unsafe_op_in_unsafe_fn = "deny"
-unused_crate_dependencies = "deny"
 unused_import_braces = "deny"
 unused_lifetimes = "deny"
 unused_macro_rules = "deny"
 unused_qualifications = "deny"
 
 [workspace.lints.clippy]
-pedantic = { level = "warn", priority = -1 }
-should_panic_without_expect = "allow"
-as_ptr_cast_mut = "deny"
-big_endian_bytes = "deny"
-dbg_macro = "deny"
-doc_paragraphs_missing_punctuation = "deny"
-exit = "deny"
-fn_to_numeric_cast_any = "deny"
-host_endian_bytes = "deny"
-mem_forget = "deny"
-missing_assert_message = "deny"
-precedence_bits = "deny"
-print_stdout = "deny"
-self_named_module_files = "deny"
-todo = "deny"
-transmute_undefined_repr = "deny"
-unimplemented = "deny"
-unnecessary_safety_comment = "deny"
-unnecessary_safety_doc = "deny"
-unused_trait_names = "deny"
-wildcard_enum_match_arm = "deny"
+allow_attributes = "warn"
+as_underscore = "warn"
+cargo = "warn"
+dbg_macro = "warn"
+doc_markdown = { level = "allow", priority = 1 }
+doc_paragraphs_missing_punctuation = "warn"
+infinite_loop = "warn"
+mem_forget = "warn"
+multiple_crate_versions = { level = "allow", priority = 1 }
+pedantic = "warn"
+precedence_bits = "warn"
+print_stderr = "warn"
+print_stdout = "warn"
+redundant_test_prefix = "warn"
+redundant_type_annotations = "warn"
+renamed_function_params = "warn"
+should_panic_without_expect = { level = "allow", priority = 1 }
+significant_drop_in_scrutinee = "warn"
+todo = "warn"
+unimplemented = "warn"
+unnecessary_rest_pattern = "warn"
+unnecessary_safety_comment = "warn"
+unreadable_literal = { level = "allow", priority = 1 }
+unused_result_ok = "warn"
+unused_trait_names = "warn"
 
 [workspace.lints.rustdoc]
 broken_intra_doc_links = "deny"
@@ -125,6 +117,13 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+[profile.ship]
+inherits = "release"
+panic = "immediate-abort"
+trim-paths = "all"
+strip = false
+debug = "line-tables-only"
 
 [profile.dev]
 panic = "abort"
