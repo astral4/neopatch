@@ -7,13 +7,16 @@
 
 mod ansi;
 mod clock;
+mod com;
 mod config_mode;
 mod console;
 mod crash;
 mod dialog;
+pub mod dinput8;
 mod fnptr;
 mod game_addr;
 mod hooks;
+mod joystick;
 mod log;
 mod modules;
 mod render_entry;
