@@ -16,9 +16,12 @@
 //! so the tool's device hooks do not apply.
 
 mod bindings;
+mod device_window;
 mod failure;
+mod presenter;
 mod scale_pass;
 mod shaders;
+mod state;
 
 pub(crate) use failure::{D3DERR_INVALIDCALL, D3DERR_NOTAVAILABLE, filled, note_failure};
 
