@@ -20,6 +20,7 @@ mod hooks;
 mod joystick;
 mod log;
 mod modules;
+mod pacing;
 mod render_entry;
 mod screen;
 mod session;

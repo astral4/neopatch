@@ -18,14 +18,21 @@
 mod bindings;
 mod device_window;
 mod failure;
+mod forwarders;
+mod layout;
+mod overrides;
 mod presenter;
 mod scale_pass;
 mod shaders;
 mod state;
+pub(crate) mod wrapper;
 
 pub(crate) use failure::{D3DERR_INVALIDCALL, D3DERR_NOTAVAILABLE, filled, note_failure};
+pub(crate) use layout::{Layout, bytes_per_pixel};
+pub(crate) use overrides::{lockable_back_buffer, poll_in_flight};
 
 use failure::made;
+use wrapper::new_d3d9;
 
 use crate::Hex;
 use crate::fnptr::module_export;
@@ -128,5 +135,42 @@ unsafe fn try_create_ex(sdk_version: u32) -> Result<IDirect3D9Ex, HRESULT> {
     made(|d3d| unsafe { create(sdk_version, d3d) }.ok())
 }
 
+/// Creates a wrapped `IDirect3D9Ex` for the Direct3D 8 translation.
+/// Direct3D 8 games don't import `d3d9.dll`, so it is loaded here if needed.
+pub(crate) unsafe fn create_wrapped() -> Option<NonNull<c_void>> {
+    if mapped().is_null() {
+        let flags = if NOT_LIBRARY.load(Ordering::Relaxed) {
+            warn!(kind = "d3d9_beside_skipped");
+            LOAD_LIBRARY_SEARCH_SYSTEM32
+        } else {
+            0
+        };
+        unsafe { LoadLibraryExW(w!("d3d9.dll"), null_mut(), flags) };
+    }
+    unsafe { create_ex(D3D_SDK_VERSION) }.map(new_d3d9)
+}
+
+/// The game's `Direct3DCreate9` import. Each call is rewritten to call [`hook_direct3d_create9`].
+pub(crate) static DIRECT3D_CREATE9: CallSiteImport<Direct3DCreate9Fn> =
+    CallSiteImport::new("Direct3DCreate9", hook_direct3d_create9);
+
+/// Replaces the game's calls of `Direct3DCreate9`. Returns a wrapped `IDirect3D9Ex` as an `IDirect3D9`,
+/// or null if Direct3D 9Ex cannot be created.
+///
+/// # Safety
+///
+/// This must only be called in place of `Direct3DCreate9`.
+unsafe extern "system" fn hook_direct3d_create9(sdk_version: u32) -> *mut c_void {
+    direct3d_creating();
+    let Some(d3d) = (unsafe { create_ex(sdk_version) }) else {
+        return null_mut();
+    };
+    let wrapped = new_d3d9(d3d);
+    info!(kind = "d3d9_created", wrapper = format_args!("{wrapped:p}"),);
+    wrapped.as_ptr()
+}
+
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod tests;
