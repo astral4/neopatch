@@ -349,3 +349,193 @@ pub(super) mod test_hooks {
         answer
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        CAPTURE_FIRST, CAPTURE_SLOTS, CAPTURES, COUNT_ANSWER, DRAW, FORCED_ANSWER, FORCED_DRAW, Frameskip,
+        FrameskipRead, NO_ANSWER, PASS, Register, TEST_ANSWER, UNDRAWN_ANSWER, test_into_eax, undrawn_read_site,
+    };
+    use crate::fnptr::exposed_addr;
+    use crate::games::ALL;
+    use neopatch_policy::x86::patch::{PatchSite, call_target};
+    use std::arch::asm;
+    use std::sync::atomic::{AtomicI32, AtomicU32, AtomicUsize, Ordering};
+
+    /// The initial values of `eax`, `ecx`, `edx`, `esi`, and `edi` in [`call_read_thunk`].
+    const MARKS: [u32; 5] = [0xaaaa_aaaa, 0xcccc_cccc, 0xdddd_dddd, 0x5151_5151, 0xd1d1_d1d1];
+
+    /// The thunk to call in [`call_read_thunk`] and the values of `esi` and `edi` after the call.
+    static CALLEE: AtomicUsize = AtomicUsize::new(0);
+    static LEFT_ESI: AtomicU32 = AtomicU32::new(0);
+    static LEFT_EDI: AtomicU32 = AtomicU32::new(0);
+
+    /// Calls the thunk at `thunk` with registers set to [`MARKS`]. Returns the registers' values after the call.
+    fn call_read_thunk(thunk: usize) -> [u32; 5] {
+        CALLEE.store(thunk, Ordering::Relaxed);
+        let (eax, ecx, edx);
+        // SAFETY: The thunk has no arguments, returns in a register, and leaves the stack unchanged.
+        // `esi` and `edi` are restored before the block ends.
+        unsafe {
+            asm!(
+                "push esi",
+                "push edi",
+                "mov esi, 0x51515151",
+                "mov edi, 0xd1d1d1d1",
+                "call dword ptr [{callee}]",
+                "mov dword ptr [{left_esi}], esi",
+                "mov dword ptr [{left_edi}], edi",
+                "pop edi",
+                "pop esi",
+                callee = sym CALLEE,
+                left_esi = sym LEFT_ESI,
+                left_edi = sym LEFT_EDI,
+                inout("eax") MARKS[0] => eax,
+                inout("ecx") MARKS[1] => ecx,
+                inout("edx") MARKS[2] => edx,
+            );
+        }
+        [
+            eax,
+            ecx,
+            edx,
+            LEFT_ESI.load(Ordering::Relaxed),
+            LEFT_EDI.load(Ordering::Relaxed),
+        ]
+    }
+
+    /// The thunk called by the rewritten `site`.
+    fn thunk_of(site: &PatchSite) -> usize {
+        call_target(site.addr(), site.replacement()).unwrap()
+    }
+
+    /// Checks that the thunk at `thunk` gives each `answer` once in the register at index `register` of [`MARKS`]
+    /// and changes no other register.
+    fn check_read_thunk(thunk: usize, register: usize, answer: &AtomicU32) {
+        let read = |expected| {
+            let mut after = MARKS;
+            after[register] = expected;
+            assert_eq!(call_read_thunk(thunk), after);
+        };
+        read(0);
+        for planned in [DRAW, PASS, 7] {
+            answer.store(planned, Ordering::Relaxed);
+            read(planned);
+            assert_eq!(answer.load(Ordering::Relaxed), NO_ANSWER);
+            read(0);
+        }
+    }
+
+    #[test]
+    fn read_thunk_answers() {
+        const AT: usize = 0x0044_f1f9;
+        const SETTING: usize = 0x004d_0eb6;
+
+        // Each read and the index in `MARKS` of the register it loads.
+        let reads = [
+            (FrameskipRead::new(AT, Register::Eax), 0),
+            (FrameskipRead::new(AT, Register::Ecx), 1),
+            (FrameskipRead::new(AT, Register::Edx), 2),
+            (FrameskipRead::cleared_al(AT), 0),
+        ];
+        for (read, register) in reads {
+            let frameskip = Frameskip {
+                setting: SETTING,
+                test: read,
+                count: read,
+                captures: None,
+            };
+            let [test, count] = frameskip.sites().map(|site| thunk_of(site.patch()));
+            check_read_thunk(test, register, &TEST_ANSWER);
+            check_read_thunk(count, register, &COUNT_ANSWER);
+        }
+
+        let undrawn = thunk_of(&undrawn_read_site(AT, SETTING));
+        check_read_thunk(undrawn, 2, &UNDRAWN_ANSWER);
+    }
+
+    #[test]
+    fn drawing_with_capture_request() {
+        // There are 3 requests starting at offset 0x10; i.e. their first words are at indices 4, 14, and 24.
+        static OBJECT: [AtomicI32; 34] = [const { AtomicI32::new(-1) }; 34];
+        static POINTER: AtomicUsize = AtomicUsize::new(0);
+
+        CAPTURE_FIRST.store(0x10, Ordering::Relaxed);
+        CAPTURE_SLOTS.store(3, Ordering::Relaxed);
+        CAPTURES.store((&raw const POINTER).expose_provenance(), Ordering::Relaxed);
+        FORCED_ANSWER.store(5, Ordering::Relaxed);
+        let read = |planned| {
+            TEST_ANSWER.store(planned, Ordering::Relaxed);
+            let [eax, ecx, edx, esi, edi] = call_read_thunk(exposed_addr(test_into_eax));
+            assert_eq!([ecx, edx, esi, edi], [MARKS[1], MARKS[2], MARKS[3], MARKS[4]]);
+            assert_eq!(TEST_ANSWER.load(Ordering::Relaxed), NO_ANSWER);
+            eax
+        };
+        let forced = || FORCED_DRAW.swap(0, Ordering::Relaxed) != 0;
+
+        assert_eq!(read(PASS), PASS);
+        POINTER.store(OBJECT.as_ptr().expose_provenance(), Ordering::Relaxed);
+        assert_eq!(read(PASS), PASS);
+        assert_eq!(read(NO_ANSWER), NO_ANSWER);
+        assert!(!forced());
+
+        for word in [4, 14, 24] {
+            OBJECT[word].store(0x1e, Ordering::Relaxed);
+
+            COUNT_ANSWER.store(NO_ANSWER, Ordering::Relaxed);
+            UNDRAWN_ANSWER.store(NO_ANSWER, Ordering::Relaxed);
+            assert_eq!(read(PASS), DRAW);
+            assert_eq!(COUNT_ANSWER.load(Ordering::Relaxed), 5);
+            assert_eq!(UNDRAWN_ANSWER.load(Ordering::Relaxed), 5);
+            assert!(forced());
+
+            COUNT_ANSWER.store(NO_ANSWER, Ordering::Relaxed);
+            assert_eq!(read(NO_ANSWER), DRAW);
+            assert_eq!(COUNT_ANSWER.load(Ordering::Relaxed), NO_ANSWER);
+            assert!(forced());
+
+            COUNT_ANSWER.store(3, Ordering::Relaxed);
+            assert_eq!(read(DRAW), DRAW);
+            assert_eq!(COUNT_ANSWER.load(Ordering::Relaxed), 3);
+            assert!(!forced());
+
+            OBJECT[word].store(-1, Ordering::Relaxed);
+        }
+        assert_eq!(read(PASS), PASS);
+    }
+
+    #[test]
+    fn rebased_read_sites() {
+        const SLIDE: usize = 0x0123_0000;
+
+        let moved = |read: FrameskipRead| FrameskipRead { at: read.at + SLIDE, ..read };
+        for descriptor in ALL {
+            let here = descriptor.frameskip;
+            let there = Frameskip {
+                setting: here.setting + SLIDE,
+                test: moved(here.test),
+                count: moved(here.count),
+                ..here
+            };
+            let rebased = here.sites().map(|site| *site.rebase(SLIDE).patch());
+            assert_eq!(rebased, there.sites().map(|site| *site.patch()), "{}", descriptor.id);
+        }
+    }
+
+    #[test]
+    fn read_site_addresses() {
+        // th12.5
+        let frameskip = Frameskip {
+            setting: 0x004d_0eb6,
+            test: FrameskipRead::new(0x0044_f1f9, Register::Edx),
+            count: FrameskipRead::new(0x0041_ae5c, Register::Ecx),
+            captures: None,
+        };
+        let [test, count] = frameskip.sites();
+        let (test, count) = (test.patch(), count.patch());
+        assert_eq!(test.addr(), 0x0044_f1f9);
+        assert_eq!(test.expected(), &[0x0f, 0xb6, 0x15, 0xb6, 0x0e, 0x4d, 0x00]);
+        assert_eq!(count.addr(), 0x0041_ae5c);
+        assert_eq!(count.expected(), &[0x0f, 0xb6, 0x0d, 0xb6, 0x0e, 0x4d, 0x00]);
+    }
+}

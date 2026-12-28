@@ -17,6 +17,7 @@ mod dialog;
 pub mod dinput8;
 mod fnptr;
 mod game_addr;
+mod games;
 mod hooks;
 mod joystick;
 mod log;
