@@ -7,8 +7,11 @@
 
 mod ansi;
 mod clock;
+mod console;
+mod crash;
 mod fnptr;
 mod hooks;
+mod log;
 mod modules;
 mod screen;
 mod session;
