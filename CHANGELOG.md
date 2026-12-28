@@ -4,6 +4,8 @@ All notable changes to neopatch will be documented in this file.
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-27
+
 ### Added
 
 - Support for the Steam releases of Touhou 9 through Touhou 20.
@@ -75,22 +77,6 @@ All notable changes to neopatch will be documented in this file.
 - `[process] priority` and `[process] affinity_mask`. Use an external application instead.
 - `[log] log_dir`, `[log] sessions_to_keep` and `[log] level = trace`.
 - neopatch's own screenshot writer.
-
-### Known issues
-
-- The Mode entry of the Option menu in Touhou 6 through 9.5 and 18 through 20 is shown but does nothing. Set the mode in `neopatch.ini`.
-- In Touhou 6 through 8, if DirectInput (DirectInputを使用しない) is turned off in `custom.exe`, a key held while switching to another window stays held until it is pressed again.
-- thcrap's Direct3D features (e.g. translator notes) do not work while neopatch is active.
-- thprac assumes the game picture fills the entire window, so neopatch's letterboxing causes the drawn cursor to be offset from its true position. This can be avoided with `[display] scaling = Stretch`.
-- thprac versions 2.3.1.1 and earlier force 4:3 aspect ratio, causing frameless windows to be slightly too tall after dragging edges.
-- Frame skipping (used whenever the tick rate is above the display's refresh rate) does not follow a variable-refresh display.
-- With several monitors, lowering the resolution of the game's monitor outside the game (e.g. in the desktop settings) can move a game using the `Borderless` display mode to a neighboring monitor. To move it back, press Alt+Enter, move the window onto the original monitor, then press Alt+Enter again.
-- Under Wine, using Wine's own Wayland driver:
-  - `[window] x` and `[window] y` cannot set window position.
-  - Alt+double-click does not maximize a `[window] frame = Frameless` window.
-  - The cursor can stay hidden after leaving the `Borderless` display mode until the pointer leaves the window and returns.
-  - If a game using the `Fullscreen` display mode is switched away via Alt+Tab, pressing Alt+Tab again does not switch back.
-- Under the `Fullscreen` display mode under Windows and all display modes under Wine, tools that hook Direct3D 9's `EndScene` run twice per frame.
 
 ## [0.12.1] - 2026-08-14
 

@@ -10,7 +10,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "neopatch_dll"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "neopatch_platform",
  "windows-sys",
@@ -18,7 +18,7 @@ dependencies = [
 
 [[package]]
 name = "neopatch_platform"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "foldhash",
  "neopatch_policy",
@@ -30,7 +30,7 @@ dependencies = [
 
 [[package]]
 name = "neopatch_policy"
-version = "0.12.1"
+version = "0.13.0"
 
 [[package]]
 name = "pin-project-lite"

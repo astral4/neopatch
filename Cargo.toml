@@ -6,7 +6,7 @@ members = ["dll", "platform", "policy"]
 default-members = ["policy"]
 
 [workspace.package]
-version = "0.12.1"
+version = "0.13.0"
 authors = ["Kyle Chen"]
 edition = "2024"
 readme = "README.md"
