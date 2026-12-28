@@ -11,6 +11,7 @@ mod com;
 mod config_mode;
 mod console;
 mod crash;
+mod d3d9;
 mod dialog;
 pub mod dinput8;
 mod fnptr;
