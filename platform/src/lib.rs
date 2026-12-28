@@ -7,12 +7,16 @@
 
 mod ansi;
 mod clock;
+mod config_mode;
 mod console;
 mod crash;
+mod dialog;
 mod fnptr;
+mod game_addr;
 mod hooks;
 mod log;
 mod modules;
+mod render_entry;
 mod screen;
 mod session;
 mod system;
