@@ -3,9 +3,9 @@
 #![feature(fn_static)]
 #![feature(nonpoison_mutex, sync_nonpoison)]
 #![feature(thread_local)]
-#![allow(dead_code, unused_features, unused_imports, unused_macros, unused_macro_rules)]
 
 mod ansi;
+pub mod boot;
 mod clock;
 mod com;
 mod config_mode;
