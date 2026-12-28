@@ -6,9 +6,14 @@
 #![allow(dead_code, unused_features, unused_imports, unused_macros, unused_macro_rules)]
 
 mod ansi;
+mod clock;
 mod fnptr;
 mod hooks;
 mod modules;
+mod screen;
+mod session;
+mod system;
+mod thread;
 mod tunables;
 mod untrusted;
 
