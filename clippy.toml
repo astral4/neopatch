@@ -1,0 +1,8 @@
+avoid-breaking-exported-api = false
+disallowed-methods = [
+    { path = "std::mem::zeroed", reason = "every binding type zeroes itself through `Default`" },
+]
+disallowed-types = [
+    { path = "std::sync::Mutex", reason = "every build aborts on panic, so use `std::sync::nonpoison::Mutex`" },
+]
+trivial-copy-size-limit = 4

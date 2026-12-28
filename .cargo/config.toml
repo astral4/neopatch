@@ -1,16 +1,34 @@
-[build]
-target = "i686-pc-windows-gnu"
-
 [unstable]
 panic-abort-tests = true
 
-[target.i686-pc-windows-gnu]
-runner = "wine"
-rustflags = ["-Clink-arg=-Wl,--enable-stdcall-fixup"]
+# `compiler-builtins-mem` compiles `memcpy` and similar functions into the DLL instead of importing them from the C runtime.
+# This way, faults in them can be attributed to neopatch.
+[alias]
+xbuild = [
+    "build", "-p", "neopatch_dll", "--target", "i686-pc-windows-gnu",
+    "-Zbuild-std=std,panic_abort", "-Zbuild-std-features=compiler-builtins-mem",
+]
+xtest = [
+    "test", "-p", "neopatch_platform", "--release", "--target", "i686-pc-windows-gnu",
+    "-Zbuild-std=std,panic_abort", "-Zbuild-std-features=compiler-builtins-mem",
+]
+xclippy = [
+    "clippy", "-p", "neopatch_platform", "-p", "neopatch_dll", "--release", "--all-targets",
+    "--target", "i686-pc-windows-gnu",
+]
 
-# Silence noise from the Wine runner used by `cargo test --target i686-pc-windows-gnu`.
-[env]
-WINEDEBUG = "-all"
-WINEDLLOVERRIDES = "mscoree=,mshtml=,winemenubuilder.exe=d"
-EGL_LOG_LEVEL = "fatal"
-MESA_LOADER_DRIVER_OVERRIDE = "llvmpipe"
+# This eliminates unused code since the linker pulls in entire object files at a time.
+# `std` uses this for its profile, but it is ignored when using `-Zbuild-std`, so we put it back.
+[profile.release.package.compiler_builtins]
+codegen-units = 10000
+
+[target.i686-pc-windows-gnu]
+runner = "tools/wine-runner.sh"
+# `windows_slim_errors` strips the COM error info from `windows::core::Error`, keeping oleaut32.dll out of imports.
+# `implicit_provenance_casts` is an unstable lint, so its feature is enabled here for every crate built for this target.
+rustflags = [
+    "-Clink-arg=-Wl,--enable-stdcall-fixup",
+    "--cfg=windows_slim_errors",
+    "-Zcrate-attr=feature(strict_provenance_lints)",
+    "-Dimplicit_provenance_casts",
+]
