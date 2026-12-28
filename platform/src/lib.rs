@@ -13,9 +13,12 @@ mod modules;
 mod screen;
 mod session;
 mod system;
+#[cfg(test)]
+mod test_support;
 mod thread;
 mod tunables;
 mod untrusted;
+mod window;
 
 use foldhash::fast::FixedState;
 use std::collections::HashMap;
