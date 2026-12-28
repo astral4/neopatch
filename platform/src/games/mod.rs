@@ -45,6 +45,11 @@ mod th08;
 mod th09;
 mod th095;
 mod th10;
+mod th11;
+mod th12;
+mod th125;
+mod th128;
+mod th13;
 
 pub(crate) use detect::{Host, detect, detect_wrapped};
 pub(crate) use th06::is_config_tool;
@@ -59,4 +64,9 @@ pub(crate) static ALL: &[&GameDescriptor] = &[
     &th09::DESCRIPTOR,
     &th095::DESCRIPTOR,
     &th10::DESCRIPTOR,
+    &th11::DESCRIPTOR,
+    &th12::DESCRIPTOR,
+    &th125::DESCRIPTOR,
+    &th128::DESCRIPTOR,
+    &th13::DESCRIPTOR,
 ];
