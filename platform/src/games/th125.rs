@@ -141,14 +141,13 @@ extern "C" fn make_screenshot_folder(save_folder: *const u8, name: *const u8) ->
 #[cfg(test)]
 mod tests {
     use super::make_screenshot_folder;
-    use std::env::temp_dir;
-    use std::fs::{create_dir, remove_dir};
-    use std::process::id as process_id;
+    use crate::test_support::scratch;
+    use std::fs::create_dir;
 
     #[test]
     fn screenshot_folder_creation() {
-        let save_folder = temp_dir().join(format!("neopatch-th125-{}", process_id()));
-        create_dir(&save_folder).unwrap();
+        let save_folder = scratch("th125");
+        create_dir(&*save_folder).unwrap();
         let name = c"snapshot".as_ptr().cast();
         let prefix = format!("{}\\\0", save_folder.display());
         assert_eq!(make_screenshot_folder(prefix.as_ptr(), name), 0);
@@ -156,7 +155,5 @@ mod tests {
         assert_eq!(make_screenshot_folder(prefix.as_ptr(), name), 0);
         let missing = format!("{}\\missing\\\0", save_folder.display());
         assert_eq!(make_screenshot_folder(missing.as_ptr(), name), -1);
-        remove_dir(save_folder.join("snapshot")).unwrap();
-        remove_dir(&save_folder).unwrap();
     }
 }

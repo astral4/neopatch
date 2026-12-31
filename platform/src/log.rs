@@ -342,19 +342,10 @@ impl Visit for FieldVisitor<'_> {
 #[cfg(test)]
 mod tests {
     use super::{Outcome, claim_session_dir};
-    use std::env::temp_dir;
-    use std::fs::{canonicalize, create_dir_all, remove_dir_all};
+    use crate::test_support::scratch;
+    use std::fs::{canonicalize, create_dir_all};
     use std::io::{Error, Write as _};
-    use std::mem::DropGuard;
     use std::path::PathBuf;
-    use std::process::id as process_id;
-
-    /// A nonexistent log root in the temporary directory. Deleted when dropped.
-    fn scratch(name: &str) -> DropGuard<PathBuf, impl FnOnce(PathBuf)> {
-        let root = temp_dir().join(format!("neopatch_log_{name}_{}", process_id()));
-        drop(remove_dir_all(&root));
-        DropGuard::new(root, |root| drop(remove_dir_all(root)))
-    }
 
     #[test]
     fn usable_root() {
