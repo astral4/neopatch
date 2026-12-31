@@ -110,14 +110,10 @@ fn measure(session: &Session, position: Option<(i32, i32)>) -> (WindowInputs, Dp
     let cfg = &session.config;
     let monitor = plan_monitor(position);
     let dpi = monitor_dpi(monitor);
-    let frame = match cfg.window.frame {
-        Frame::Framed => framed_extent(dpi),
-        Frame::Frameless => Size { w: 0, h: 0 },
-    };
     let inputs = WindowInputs {
         width: cfg.window.width,
         height: cfg.window.height,
-        frame,
+        frame: frame_extent(cfg.window.frame, dpi),
         position,
         framebuffer: session.resolution.size(),
         work_area: monitor_info(monitor).map(|info| info.work_area),
@@ -326,6 +322,14 @@ fn monitor_dpi(monitor: HMONITOR) -> Dpi {
     let mut y = 0;
     let hr = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &raw mut x, &raw mut y) };
     Dpi::new(if hr >= 0 { y } else { unsafe { GetDpiForSystem() } }).unwrap()
+}
+
+/// The size that `frame` adds to a window's client area at `dpi`. The client area of a frameless window is the whole window.
+pub(crate) fn frame_extent(frame: Frame, dpi: Dpi) -> Size {
+    match frame {
+        Frame::Framed => framed_extent(dpi),
+        Frame::Frameless => Size { w: 0, h: 0 },
+    }
 }
 
 /// The size that the frame adds to a framed window's client area at `dpi`.

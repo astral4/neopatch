@@ -12,6 +12,7 @@ All notable changes to neopatch will be documented in this file.
 
 - Controllers without a D-pad no longer act as if "up" were held. This affected games that read them through winmm, such as Touhou 9 with fewer than two controllers. This resolves a regression introduced in version 0.13.0.
 - Windows that are slightly too large for the screen no longer open at a much smaller size, such as 683x384 for a 1366x768 window.
+- With `[window] frame = Frameless`, the window now keeps its size when it is dragged to a monitor with a different display scale on Windows 11 version 24H2 or later.
 
 ## [0.13.0] - 2026-12-27
 

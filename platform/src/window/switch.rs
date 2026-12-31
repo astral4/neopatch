@@ -19,12 +19,13 @@ use crate::clock::{Millis, now};
 use crate::fnptr::{exposed_addr, raw_to_fn_ptr};
 use crate::screen::style::{FRAME_BITS, FRAMED, FRAMELESS};
 use crate::screen::{
-    Dpi, PlannedShape, Styles, client_size, framed_extent, moved_onscreen, sizing_border, to_rect, window_dpi,
+    Dpi, PlannedShape, Styles, client_size, frame_extent, moved_onscreen, sizing_border, to_rect, window_dpi,
     window_ex_style, window_monitor_rect, window_rect, window_style,
 };
 use crate::session::session;
 use crate::size_u32;
 use crate::thread::MainToken;
+use neopatch_policy::config::Frame;
 use neopatch_policy::display::{Grip, Rect};
 use std::cmp::max;
 use std::num::NonZero;
@@ -503,15 +504,19 @@ fn dpi_of(wparam: WPARAM) -> Option<Dpi> {
     Dpi::new(low_word(wparam).into())
 }
 
-/// The outer rectangle that keeps a framed window's position and client size when the DPI of its frame changes from `from` to `to`.
-/// Returns `None` if the DPIs are equal or if the window is minimized, maximized, or frameless.
+/// The outer rectangle that keeps a window's position and client size when its DPI changes from `from` to `to`.
+/// Returns `None` if the DPIs are equal or if the window is minimized or maximized.
 fn outer_at(hwnd: HWND, from: Dpi, to: Dpi) -> Option<Rect> {
-    let bits = window_style(hwnd);
-    if bits & (FRAME_BITS | WS_MINIMIZE | WS_MAXIMIZE) != FRAMED || from == to {
+    if from == to {
         return None;
     }
+    let frame = match window_style(hwnd) & (FRAME_BITS | WS_MINIMIZE | WS_MAXIMIZE) {
+        FRAMED => Frame::Framed,
+        FRAMELESS => Frame::Frameless,
+        _ => return None,
+    };
     let outer = window_rect(hwnd)?;
-    let (old, new) = (framed_extent(from), framed_extent(to));
+    let (old, new) = (frame_extent(frame, from), frame_extent(frame, to));
     let side = |outer: u32, old, new| outer.checked_sub(old).map(|client| client + new);
     Some(Rect {
         w: side(outer.w, old.w, new.w)?,
@@ -559,7 +564,7 @@ fn dpi_changed(dpi: Option<Dpi>, suggested: Option<Rect>) {
     });
 }
 
-/// Resizes a framed window to keep its client size when the DPI of its frame changes from `sized_dpi` to `dpi`.
+/// Resizes a window to keep its client size when its DPI changes from `sized_dpi` to `dpi`.
 /// Returns the DPI that its outer rectangle is now sized for, which is still `sized_dpi` if there was nothing to change.
 /// An unknown `dpi` counts as unchanged. This must only be called while the window is changing or not hooked yet.
 ///
@@ -567,7 +572,8 @@ fn dpi_changed(dpi: Option<Dpi>, suggested: Option<Rect>) {
 /// then it `suggested` a rectangle of that size under the pointer, which is used as is.
 /// Otherwise, the suggestion is the window scaled by the ratio of the DPIs, so the window is resized in place instead.
 ///
-/// Without this, the system keeps the outer size, so the client size changes and the picture may no longer be scaled by a whole factor.
+/// Without this, the client size changes and the picture may no longer be scaled by a whole factor. The system either keeps the outer size
+/// or, since Windows 11 24H2, scales it if a dragged window did not answer the request.
 fn fit_frame(hwnd: HWND, sized_dpi: Dpi, dpi: Option<Dpi>, suggested: Option<Rect>) -> Dpi {
     let dpi = dpi.unwrap_or(sized_dpi);
     let Some(resized) = outer_at(hwnd, sized_dpi, dpi) else {
@@ -763,7 +769,7 @@ mod tests {
     };
     use crate::screen::style::{BORDERLESS, FRAME_BITS, FRAMED, FRAMELESS};
     use crate::screen::{
-        Dpi, PlannedShape, client_size, framed_extent, monitor_info, window_dpi, window_monitor, window_rect,
+        Dpi, PlannedShape, Styles, client_size, framed_extent, monitor_info, window_dpi, window_monitor, window_rect,
         window_style,
     };
     use crate::session::settle;
@@ -810,6 +816,8 @@ mod tests {
     const OTHER_DPI: Dpi = Dpi::new(144).unwrap();
     /// The outer rectangle of the window created by [`framed`].
     const FRAMED_RECT: Rect = Rect { x: 100, y: 100, w: 700, h: 550 };
+    /// The outer rectangle of the window created by [`frameless_window`].
+    const FRAMELESS_RECT: Rect = Rect { x: 100, y: 100, w: 640, h: 480 };
 
     /// The number of messages received by [`count_messages`].
     static MESSAGES: AtomicU32 = AtomicU32::new(0);
@@ -987,24 +995,34 @@ mod tests {
         create_window(class, WS_EX_APPWINDOW, style | WS_VISIBLE, rect)
     }
 
-    /// Creates and hooks a framed window at [`FRAMED_RECT`].
-    fn framed(name: *const u16, procedure: WndProc) -> HWND {
-        settle_defaults();
+    /// Creates and hooks a window with `frame` at `rect`.
+    fn hooked_window(name: *const u16, procedure: WndProc, frame: Frame, rect: Rect) -> HWND {
+        let mut config = Config::default();
+        config.window.frame = frame;
+        settle(config, Resolution::R640x480);
         register_class(name, Some(procedure));
-        let hwnd = window(name, FRAMED, FRAMED_RECT);
+        let hwnd = window(name, Styles::of(frame).style, rect);
         assert_eq!(window_dpi(hwnd), Some(DPI), "the tests are DPI unaware");
-        install(
-            hwnd,
-            PlannedShape::Window {
-                frame: Frame::Framed,
-                rect: FRAMED_RECT,
-                sized_dpi: DPI,
-            },
+        assert_ne!(
+            client_of(hwnd),
+            rect.size(),
+            "both frames take up space without the hook"
         );
+        install(hwnd, PlannedShape::Window { frame, rect, sized_dpi: DPI });
         pump();
-        assert_eq!(rect_of(hwnd), FRAMED_RECT);
+        assert_eq!(rect_of(hwnd), rect);
         assert_eq!(sized_dpi(), Some(DPI));
         hwnd
+    }
+
+    /// Creates and hooks a framed window at [`FRAMED_RECT`].
+    fn framed(name: *const u16, procedure: WndProc) -> HWND {
+        hooked_window(name, procedure, Frame::Framed, FRAMED_RECT)
+    }
+
+    /// Creates and hooks a frameless window at [`FRAMELESS_RECT`].
+    fn frameless_window() -> HWND {
+        hooked_window(w!("frameless game"), DefWindowProcW, Frame::Frameless, FRAMELESS_RECT)
     }
 
     fn rect_of(hwnd: HWND) -> Rect {
@@ -1181,23 +1199,8 @@ mod tests {
 
     #[test]
     fn frameless_window_switching() {
-        let mut config = Config::default();
-        config.window.frame = Frame::Frameless;
-        settle(config, Resolution::R640x480);
-        register_class(w!("frameless game"), Some(DefWindowProcW));
-        let rect = Rect { x: 100, y: 100, w: 640, h: 480 };
-        let hwnd = window(w!("frameless game"), FRAMELESS, rect);
-        assert_ne!(
-            client_of(hwnd),
-            rect.size(),
-            "the sizing frame takes up space without the hook"
-        );
-        install(
-            hwnd,
-            PlannedShape::Window { frame: Frame::Frameless, rect, sized_dpi: DPI },
-        );
-        pump();
-
+        let rect = FRAMELESS_RECT;
+        let hwnd = frameless_window();
         let monitor = monitor_of(hwnd);
         let frame = || window_style(hwnd) & (FRAME_BITS | WS_MAXIMIZE);
         let assert_window_at = |rect| {
@@ -1556,6 +1559,22 @@ mod tests {
         // The DPI did not change.
         send_dpi_change(hwnd, DPI, Rect { x: 0, y: 0, w: 10, h: 10 });
         assert_eq!(rect_of(hwnd), moved);
+        unsafe { DestroyWindow(hwnd) };
+    }
+
+    #[test]
+    fn frameless_window_dpi_change() {
+        let hwnd = frameless_window();
+        assert_eq!(scaled_size_at(hwnd, OTHER_DPI), (1, 640, 480));
+
+        send_dpi_change(hwnd, OTHER_DPI, Rect { x: 1, y: 2, w: 960, h: 720 });
+        assert_eq!(rect_of(hwnd), FRAMELESS_RECT);
+        assert_eq!(sized_dpi(), Some(OTHER_DPI));
+
+        let suggested = Rect { x: 37, y: 53, ..FRAMELESS_RECT };
+        send_dpi_change(hwnd, DPI, suggested);
+        assert_eq!(rect_of(hwnd), suggested);
+        assert_eq!(sized_dpi(), Some(DPI));
         unsafe { DestroyWindow(hwnd) };
     }
 
