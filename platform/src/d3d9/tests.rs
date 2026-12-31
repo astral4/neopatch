@@ -19,9 +19,9 @@ use crate::clock::{frequency, now};
 use crate::com::Wrapper as _;
 use crate::game_addr::{ObjectField, static_va};
 use crate::games::ALL;
-use crate::pacing::test_hooks::{count_read, test_read_draws, tick};
+use crate::pacing::test_hooks::{count_read, fps_for_8_ticks_per_refresh, test_read_draws, tick};
 use crate::pacing::{CaptureQueue, Frameskip, start as start_pacing};
-use crate::screen::{PlannedShape, refresh_rate, window_monitor, window_monitor_rect};
+use crate::screen::{PlannedShape, window_monitor_rect};
 use crate::session::settle as settle_session;
 use crate::system::wine_version;
 use crate::test_support::{DPI, create_window, register_class};
@@ -938,8 +938,7 @@ fn uncapped_ticks() {
 #[test]
 fn frame_spacing_after_leaving_dxgi() {
     let game = Game::boot_with(DisplayMode::Borderless, UNLINKED, None, |config| {
-        let hz = refresh_rate(window_monitor(null_mut()));
-        config.framerate.game_fps = hz.checked_mul(NonZero::new(8).unwrap());
+        config.framerate.game_fps = fps_for_8_ticks_per_refresh();
     });
     let dev = game.create_device();
     show_first_frame(&dev);
@@ -967,7 +966,7 @@ fn forced_draw_for_photo() {
     };
     let game = Game::boot_with(DisplayMode::Borderless, UNLINKED, Some(captures), |config| {
         // At an uncapped rate, the plan would depend on the clock and thus on the speed of the machine.
-        config.framerate.game_fps = NonZero::new(480);
+        config.framerate.game_fps = fps_for_8_ticks_per_refresh();
     });
     let dev = game.create_device();
     show_first_frame(&dev);

@@ -346,7 +346,7 @@ mod tests {
     };
     use crate::game_addr::{GameAddr, ObjectField, static_va};
     use crate::games::ALL;
-    use crate::pacing::test_hooks::tick;
+    use crate::pacing::test_hooks::{fps_for_8_ticks_per_refresh, tick};
     use crate::pacing::{present, start};
     use crate::thread::MainToken;
     use neopatch_policy::config::Framerate;
@@ -535,7 +535,7 @@ mod tests {
             (test, counts)
         };
         let mut framerate = Framerate::default();
-        framerate.game_fps = NonZero::new(480);
+        framerate.game_fps = fps_for_8_ticks_per_refresh();
         let screenshot_key = Some(ScreenshotKey::Pressed { keys: keys(), bit: BIT });
         start(
             &framerate,

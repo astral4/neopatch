@@ -278,14 +278,21 @@ impl FrameCall {
 pub(crate) mod test_hooks {
     pub(crate) use super::frameskip::test_hooks::{count_read, test_read_draws};
 
-    use super::end_tick;
     use super::frameskip::test_hooks::planned;
+    use super::{display_monitor, end_tick};
+    use crate::screen::refresh_rate;
     use neopatch_policy::pacer::Drawing;
+    use std::num::NonZero;
 
     /// Ends a tick like the frame thunks do. Returns the plan for drawing the next tick.
     pub(crate) fn tick() -> Drawing {
         end_tick();
         planned()
+    }
+
+    /// The game rate with 8 ticks per refresh of the display.
+    pub(crate) fn fps_for_8_ticks_per_refresh() -> Option<NonZero<u32>> {
+        NonZero::new(refresh_rate(display_monitor()).get() * 8)
     }
 }
 
