@@ -60,20 +60,6 @@ impl NonEmptySize {
         self.w <= room.w && self.h <= room.h
     }
 
-    /// The largest size with exactly this aspect ratio that fits inside `room`. If none fit, the nearest ratio that fits is used.
-    fn reduced_to_fit(self, room: Self) -> Self {
-        let divisor = gcd(self.w, self.h);
-        let (unit_w, unit_h) = (self.w.div_ceil(divisor), self.h.div_ceil(divisor));
-        if let Some(units) = NonZero::new(min(room.w.get() / unit_w, room.h.get() / unit_h)) {
-            Self {
-                w: unit_w.saturating_mul(units),
-                h: unit_h.saturating_mul(units),
-            }
-        } else {
-            self.scaled_to_fit(room)
-        }
-    }
-
     /// The largest size with this aspect ratio inside `target`, in integer arithmetic.
     fn scaled_to_fit(self, target: Self) -> Self {
         let [fw, fh, tw, th] = [self.w, self.h, target.w, target.h]
@@ -219,6 +205,9 @@ pub struct WindowedSize {
 
 impl WindowedSize {
     /// The client size requested by `width` and `height`, with a framebuffer of `fb` on a monitor with `room` for it.
+    ///
+    /// A size that does not fit is replaced with the largest one that does. This has the requested shape if both dimensions are given.
+    /// Otherwise, it has the framebuffer's exact shape instead of the requested size's rounded one, so the picture has no bars.
     fn new(
         fb: NonEmptySize,
         width: Option<NonZero<u32>>,
@@ -231,9 +220,10 @@ impl WindowedSize {
             (None, Some(h)) => NonEmptySize { w: proportional(h, fb.w, fb.h), h },
             (None, None) => fb,
         };
+        let shape = if width.is_some() && height.is_some() { asked } else { fb };
         let client = room
             .filter(|&r| !asked.fits(r))
-            .map_or(asked, |r| asked.reduced_to_fit(r));
+            .map_or(asked, |r| shape.scaled_to_fit(r));
         Self { asked, client }
     }
 }
@@ -246,14 +236,6 @@ fn proportional(n: NonZero<u32>, num: NonZero<u32>, den: NonZero<u32>) -> NonZer
 
 fn narrow(v: u64) -> u32 {
     u32::try_from(v).unwrap_or(u32::MAX)
-}
-
-const fn gcd(mut a: NonZero<u32>, b: NonZero<u32>) -> NonZero<u32> {
-    let mut b = b.get();
-    while let Some(divisor) = NonZero::new(b) {
-        (a, b) = (divisor, a.get() % divisor.get());
-    }
-    a
 }
 
 /// How the framebuffer is shown to the swap chain.
@@ -663,7 +645,7 @@ mod tests {
         assert_eq!(i.outer_rect(), Rect { x: 1920 + 320, y: 40, w: 1280, h: 960 });
 
         i.width = Some(nz(1920));
-        assert_eq!(i.outer_rect(), Rect { x: 1920 + 268, y: 1, w: 1384, h: 1038 });
+        assert_eq!(i.outer_rect(), Rect { x: 1920 + 266, y: 0, w: 1387, h: 1040 });
     }
 
     #[test]
@@ -678,17 +660,35 @@ mod tests {
         assert_eq!(size(Some(320), Some(400)).client, fb(320, 400));
         assert_eq!(
             size(Some(1920), None),
-            WindowedSize { asked: fb(1920, 1440), client: fb(1396, 1047) }
+            WindowedSize { asked: fb(1920, 1440), client: fb(1399, 1049) }
         );
-        assert_eq!(size(Some(2560), Some(1440)).client, fb(1856, 1044));
+        assert_eq!(size(Some(1450), None).client, fb(1399, 1049));
+        assert_eq!(size(Some(2560), Some(1440)).client, fb(1865, 1049));
+        assert_eq!(size(Some(1366), Some(1050)).client, fb(1365, 1049));
         let s = size(Some(1914), Some(1049));
         assert_eq!(s.client, s.asked);
-        assert_eq!(size(Some(640), Some(1280)).client, fb(524, 1048));
+        assert_eq!(size(Some(640), Some(1280)).client, fb(525, 1049));
         assert_eq!(size(Some(2), Some(9600)).client, fb(1, FHD_ROOM.h.get()));
         assert_eq!(size(Some(9600), Some(2)).client, fb(FHD_ROOM.w.get(), 1));
-        let unreduced = WindowedSize::new(fb(641, 480), None, None, Some(fb(600, 500)));
-        assert_eq!(unreduced.client, fb(600, 449));
+        assert_eq!(
+            WindowedSize::new(fb(641, 480), None, None, Some(fb(600, 500))).client,
+            fb(600, 449)
+        );
         assert_eq!(WindowedSize::new(FB, Some(nz(4000)), None, None).client, fb(4000, 3000));
+    }
+
+    #[test]
+    fn oversized_window_without_bars() {
+        const LARGE_FB: NonEmptySize = fb(1280, 960);
+
+        for h in 300..1400 {
+            let room = fb(1920, h);
+            for (width, height) in [(None, None), (Some(nz(1918)), None), (None, Some(nz(1438)))] {
+                let client = WindowedSize::new(LARGE_FB, width, height, Some(room)).client;
+                assert!(client.fits(room), "{room}");
+                assert!(!Presentation::new(client, LARGE_FB, Scaling::Fit).has_bars(), "{room}");
+            }
+        }
     }
 
     #[test]

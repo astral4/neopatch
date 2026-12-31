@@ -4,9 +4,14 @@ All notable changes to neopatch will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- When a window is too large and at most one of `[window] width` and `[window] height` is set, the window is now scaled down to the largest size in the game's own aspect ratio.
+
 ### Fixed
 
 - Controllers without a D-pad no longer act as if "up" were held. This affected games that read them through winmm, such as Touhou 9 with fewer than two controllers. This resolves a regression introduced in version 0.13.0.
+- Windows that are slightly too large for the screen no longer open at a much smaller size, such as 683x384 for a 1366x768 window.
 
 ## [0.13.0] - 2026-12-27
 
