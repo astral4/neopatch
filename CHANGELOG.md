@@ -4,6 +4,10 @@ All notable changes to neopatch will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Controllers without a D-pad no longer act as if "up" were held. This affected games that read them through winmm, such as Touhou 9 with fewer than two controllers. This resolves a regression introduced in version 0.13.0.
+
 ## [0.13.0] - 2026-12-27
 
 ### Added
@@ -60,7 +64,7 @@ All notable changes to neopatch will be documented in this file.
 
 - Games now handle display scaling themselves, so the game window is no longer enlarged and blurred on a display scaled above 100%.
 - Replay fast-forward and slow motion controls no longer apply in a replay's pause menu.
-- D-pad input now also works on controllers read through winmm, such as one plugged in after the game has started.
+- D-pad input now also works on controllers read through winmm, such as in Touhou 9 with fewer than two controllers.
 - Pressing Ctrl+C after the game has started closing on its own and its window is gone no longer immediately terminates the game.
 - Managed-pool textures that a game creates empty now start as transparent. Previously, lines of text could show uncleared fragments of other pictures underneath.
 - Under Wine, Touhou 6's loading screen is no longer replaced by a white window while the game starts.

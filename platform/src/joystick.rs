@@ -9,8 +9,8 @@ use crate::{log_once, size_u32};
 use neopatch_policy::pov::{AxisFold, fold_pov};
 use tracing::info;
 use windows_sys::Win32::Media::Multimedia::{
-    JOY_RETURNPOV, JOY_RETURNPOVCTS, JOY_RETURNX, JOY_RETURNY, JOYCAPSA, JOYERR_NOERROR, JOYINFOEX, joyGetDevCapsA,
-    joyGetPosEx,
+    JOY_RETURNPOV, JOY_RETURNPOVCTS, JOY_RETURNX, JOY_RETURNY, JOYCAPS_HASPOV, JOYCAPSA, JOYERR_NOERROR, JOYINFOEX,
+    joyGetDevCapsA, joyGetPosEx,
 };
 
 type JoyGetPosExFn = unsafe extern "system" fn(u32, *mut JOYINFOEX) -> u32;
@@ -47,7 +47,7 @@ fn hat_folds(info: &JOYINFOEX) -> Option<(AxisFold, AxisFold)> {
     carried.then(|| fold_pov(info.dwPOV)).flatten()
 }
 
-/// Sets the stick in `info` to the position `(x, y)`. Does nothing if the device's axis ranges are unknown.
+/// Sets the stick in `info` to the position `(x, y)`. Does nothing if the device has no hat or its axis ranges are unknown.
 fn fold_into_info(id: u32, info: &mut JOYINFOEX, (x, y): (AxisFold, AxisFold)) {
     let mut caps = JOYCAPSA::default();
     let result = unsafe { joyGetDevCapsA(id as usize, &raw mut caps, size_u32::<JOYCAPSA>()) };
@@ -74,8 +74,14 @@ fn fold_into_info(id: u32, info: &mut JOYINFOEX, (x, y): (AxisFold, AxisFold)) {
     }
 }
 
-/// The stick's coordinates for the position `(x, y)` within the device's axis ranges. Returns `None` if a range is empty or inverted.
+/// The stick's coordinates for the position `(x, y)` within the device's axis ranges.
+/// Returns `None` if the device has no hat or if a range is empty or inverted.
+///
+/// On Windows, a device without a hat reads as if a hat were held up, though under Wine it reads as if one were centered.
 fn folded_position((x, y): (AxisFold, AxisFold), caps: &JOYCAPSA) -> Option<(u32, u32)> {
+    if caps.wCaps & JOYCAPS_HASPOV == 0 {
+        return None;
+    }
     let place = |fold: AxisFold, min, max| (min < max).then(|| fold.select(min, u32::midpoint(min, max), max));
     Some((place(x, caps.wXmin, caps.wXmax)?, place(y, caps.wYmin, caps.wYmax)?))
 }
@@ -85,7 +91,9 @@ mod tests {
     use super::{folded_position, hat_folds};
     use crate::size_u32;
     use neopatch_policy::pov::AxisFold;
-    use windows_sys::Win32::Media::Multimedia::{JOY_RETURNBUTTONS, JOY_RETURNX, JOY_RETURNY, JOYCAPSA, JOYINFOEX};
+    use windows_sys::Win32::Media::Multimedia::{
+        JOY_RETURNBUTTONS, JOY_RETURNX, JOY_RETURNY, JOYCAPS_HASPOV, JOYCAPSA, JOYINFOEX,
+    };
 
     /// `JOY_RETURNALL` from `mmsystem.h`.
     const JOY_RETURNALL: i32 = 0xff;
@@ -122,6 +130,7 @@ mod tests {
             wXmax: 65535,
             wYmin: 100,
             wYmax: 300,
+            wCaps: JOYCAPS_HASPOV,
             ..Default::default()
         };
         assert_eq!(
@@ -129,6 +138,9 @@ mod tests {
             Some((65535, 200))
         );
         assert_eq!(folded_position((AxisFold::Low, AxisFold::Low), &caps), Some((0, 100)));
+
+        let hatless = JOYCAPSA { wCaps: 0, ..caps };
+        assert_eq!(folded_position((AxisFold::Center, AxisFold::Low), &hatless), None);
 
         let flat = JOYCAPSA { wXmax: 0, ..caps };
         assert_eq!(folded_position((AxisFold::High, AxisFold::Center), &flat), None);
