@@ -1,6 +1,6 @@
 //! The contents of a game descriptor.
 
-use crate::config_mode::ConfigMode;
+use crate::config_mode::{ConfigMode, SaveCalls};
 use crate::dialog::ConfigBit;
 use crate::game_addr::host_slide;
 use crate::hooks::patch::Site;
@@ -39,7 +39,7 @@ impl GameDescriptor {
         let mut sites = (self.sites)();
         sites.push(self.frame.site());
         sites.extend(self.frameskip.sites());
-        sites.extend(self.mode.save_site());
+        sites.extend(self.mode.save_sites());
         sites.extend(self.replay.and_then(|replay| replay.input_call_site()));
         sites
     }
@@ -65,17 +65,18 @@ impl ModeSource {
     pub(crate) const fn resolution(&self, configured: Resolution) -> Resolution {
         match self {
             Self::Dialog(layout) if layout.offers_sizes() => configured,
-            Self::Dialog(_) | Self::Config(_) => Resolution::R640x480,
+            Self::Dialog(_) => Resolution::R640x480,
+            Self::Config(mode) => mode.encoding.resolution(configured),
         }
     }
 
-    /// The rewrite of the call that saves the configuration (see [`ConfigMode::save_site`]).
-    /// Returns `None` for a game with a startup dialog.
-    fn save_site(&self) -> Option<Site> {
-        match self {
-            Self::Config(mode) => Some(mode.save_site()),
+    /// The rewrites of the calls that save the configuration. Empty for a game with a startup dialog.
+    fn save_sites(&self) -> impl Iterator<Item = Site> {
+        let saves = match self {
+            Self::Config(mode) => Some(mode.saves),
             Self::Dialog(_) => None,
-        }
+        };
+        saves.into_iter().flat_map(SaveCalls::sites)
     }
 }
 

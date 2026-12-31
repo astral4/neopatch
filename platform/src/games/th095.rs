@@ -2,13 +2,14 @@
 
 use super::descriptor::{GameDescriptor, ModeSource};
 use super::sites::{color_choice_site, joy_get_pos_ex_sites};
-use crate::config_mode::ConfigMode;
+use crate::config_mode::{ConfigMode, SaveCalls};
 use crate::d3d8::DIRECT3D_CREATE8;
 use crate::game_addr::{GameAddr, ObjectField};
 use crate::hooks::patch::Site;
 use crate::pacing::{CaptureQueue, FrameCall, Frameskip, FrameskipRead, ObjectStateLayout, ReplayLayout, SkipKey};
 use crate::window::CREATE_WINDOW_EX_A;
-use neopatch_policy::x86::patch::{DirectCall, ImportCall, PatchSite, Register};
+use neopatch_policy::mode_byte::ModeEncoding;
+use neopatch_policy::x86::patch::{ImportCall, PatchSite, Register};
 
 pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
     id: "th095",
@@ -31,9 +32,10 @@ pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
 };
 
 const CONFIG_MODE: ConfigMode = ConfigMode {
-    windowed: unsafe { GameAddr::new(0x004c_483b) },
+    encoding: ModeEncoding::Mode,
+    byte: unsafe { GameAddr::new(0x004c_483b) },
     unchosen_color: None,
-    save: DirectCall { at: 0x0042_06ad, callee: 0x0041_ac50 },
+    saves: SaveCalls::new::<4>(&[0x0042_06ad], 0x0041_ac50),
 };
 
 const REPLAY_STATE: ObjectStateLayout = ObjectStateLayout {

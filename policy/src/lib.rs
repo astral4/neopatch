@@ -6,6 +6,7 @@ pub mod config;
 pub mod dialog;
 pub mod display;
 pub mod logfmt;
+pub mod mode_byte;
 pub mod pacer;
 pub mod pov;
 pub mod replay;

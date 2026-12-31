@@ -2,7 +2,7 @@
 
 use super::descriptor::{GameDescriptor, ModeSource};
 use super::sites::{color_choice_site, joy_get_pos_ex_sites, keyboard_reacquire_site};
-use crate::config_mode::ConfigMode;
+use crate::config_mode::{ConfigMode, SaveCalls};
 use crate::d3d8::DIRECT3D_CREATE8;
 use crate::game_addr::GameAddr;
 use crate::hooks::patch::Site;
@@ -10,7 +10,8 @@ use crate::pacing::{
     FrameCall, Frameskip, FrameskipRead, ImageStateLayout, InputWord, ReplayLayout, ScreenshotKey, SharedFocus,
 };
 use crate::window::CREATE_WINDOW_EX_A;
-use neopatch_policy::x86::patch::{DirectCall, ImportCall, PatchSite, Register};
+use neopatch_policy::mode_byte::ModeEncoding;
+use neopatch_policy::x86::patch::{ImportCall, PatchSite, Register};
 
 pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
     id: "th07",
@@ -37,9 +38,10 @@ pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
 const HELD_KEYS: GameAddr<u32> = unsafe { GameAddr::new(0x004b_9e4c) };
 
 const CONFIG_MODE: ConfigMode = ConfigMode {
-    windowed: unsafe { GameAddr::new(0x0057_5a8a) },
+    encoding: ModeEncoding::Mode,
+    byte: unsafe { GameAddr::new(0x0057_5a8a) },
     unchosen_color: Some(unsafe { GameAddr::new(0x0057_5a86) }),
-    save: DirectCall { at: 0x0043_4433, callee: 0x0043_1540 },
+    saves: SaveCalls::new::<4>(&[0x0043_4433], 0x0043_1540),
 };
 
 const REPLAY_STATE: ImageStateLayout = ImageStateLayout {

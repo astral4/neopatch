@@ -14,6 +14,7 @@ All notable changes to neopatch will be documented in this file.
 - Touhou 6 starts again from a folder where its files have garbled names from being installed on a non-Japanese system. Its settings also stay in the same file with and without neopatch. This resolves a regression introduced in version 0.13.0.
 - Windows that are slightly too large for the screen no longer open at a much smaller size, such as 683x384 for a 1366x768 window.
 - The screenshot key no longer misses presses while not every tick is drawn, such as during replay fast-forward or with `draw_interval` above 1. This affected Touhou 7 and all supported games from Touhou 10 onward.
+- Starting Touhou 7 through Touhou 9.5 while the game is already running no longer erases its configuration.
 - With `[window] frame = Frameless`, the window now keeps its size when it is dragged to a monitor with a different display scale on Windows 11 version 24H2 or later.
 - If resizing the picture to a window size fails once, that size is now tried again the next time the window has it, such as after being minimized and restored.
 
