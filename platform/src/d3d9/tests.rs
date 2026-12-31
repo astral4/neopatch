@@ -15,7 +15,7 @@ use super::scale_pass::test_hooks::{DRAWS, SHADERS};
 use super::state::{Chain, DeviceState, Interval, Rung};
 use super::test_support::{direct3d, game_window, hostile, unchanged_by};
 use super::wrapper::{DeviceWrapper, new_d3d9, real_device};
-use crate::clock::{frequency, now};
+use crate::clock::{clock_ticks, frequency, now};
 use crate::com::Wrapper as _;
 use crate::game_addr::{ObjectField, static_va};
 use crate::games::ALL;
@@ -869,7 +869,7 @@ fn max_refreshes(elapsed: i64) -> u64 {
 /// Checks that frames are spaced by the display and that they stand for every tick up to the last drawn one.
 fn run_ticks(dev: &IDirect3DDevice9) -> u64 {
     let began = now();
-    let mut until = began + frequency().get() / 10;
+    let mut until = began + clock_ticks(100);
     let mut ticks = 0;
     let mut drawn = 0;
     let mut stood_for = 0;

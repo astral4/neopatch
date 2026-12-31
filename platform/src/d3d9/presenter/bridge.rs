@@ -13,12 +13,13 @@
 //! A wait lasts until the device answers or the time limit is reached. As with Direct3D 9's own present, the game slows down
 //! instead of showing an unfinished frame. A lost or removed device answers with an error, which ends the wait and the presenter.
 
-use crate::clock::{frequency, now};
+use super::query::{QueryPoll, query_done};
+use crate::clock::now;
 use crate::d3d9::failure::Failure;
 use neopatch_policy::display::Size;
 use std::hint::spin_loop;
 use std::ptr::{null, null_mut};
-use windows::Win32::Foundation::{ERROR_TIMEOUT, HANDLE, S_FALSE};
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Graphics::Direct3D9::{
     D3DFORMAT, D3DGETDATA_FLUSH, D3DISSUE_END, D3DPOOL_DEFAULT, D3DQUERYTYPE_EVENT, D3DTEXF_NONE,
     D3DUSAGE_RENDERTARGET, IDirect3DDevice9Ex, IDirect3DQuery9, IDirect3DSurface9, IDirect3DTexture9,
@@ -37,48 +38,6 @@ use windows::core::{HRESULT, Interface as _, Result as WinResult};
 use super::test_hooks::answer_of_direct3d_9;
 #[cfg(test)]
 use windows::Win32::Graphics::Direct3D11::D3D11_SUBRESOURCE_DATA;
-
-/// The time limit for a device to finish its work, in milliseconds.
-/// This guards against a hypothetical driver that neither finishes nor fails, which would hang the game with nothing logged.
-const SILENCE_LIMIT_MS: i64 = 10_000;
-
-/// The error of a wait that reached the time limit of [`SILENCE_LIMIT_MS`].
-const SILENT: HRESULT = ERROR_TIMEOUT.to_hresult();
-
-/// How long [`Target9::wait`] checks without flushing, in milliseconds.
-const FLUSH_AFTER_MS: i64 = 50;
-
-/// Waits until the time limit is reached or `done`, the answer of a device's query, is not `S_FALSE`.
-pub(super) fn wait_until(done: impl FnMut() -> HRESULT) -> Result<(), HRESULT> {
-    wait_within(frequency().get() / 1000 * SILENCE_LIMIT_MS, done)
-}
-
-/// Whether a query's `answer` means that the device is done.
-fn query_done(answer: HRESULT) -> Result<bool, HRESULT> {
-    if answer.is_err() {
-        Err(answer)
-    } else {
-        Ok(answer != S_FALSE)
-    }
-}
-
-/// [`wait_until`] with a time limit of `limit` clock ticks.
-fn wait_within(limit: i64, mut done: impl FnMut() -> HRESULT) -> Result<(), HRESULT> {
-    let began = now();
-    loop {
-        // The clock is read before the query so that a thread suspended in between (e.g. by system sleep or a debugger)
-        // checks again before giving up.
-        let expired = now() - began >= limit;
-        if query_done(done())? {
-            return Ok(());
-        }
-        if expired {
-            return Err(SILENT);
-        }
-        // We spin because waits are short and a sleep's granularity is a large part of a tick.
-        spin_loop();
-    }
-}
 
 /// The Direct3D 9 end of the bridge.
 pub(super) struct Target9 {
@@ -129,36 +88,38 @@ impl Target9 {
     pub(super) fn copy(&self, dev: &IDirect3DDevice9Ex, rt: &IDirect3DSurface9) -> WinResult<()> {
         let copied = unsafe { dev.StretchRect(rt, null(), &self.surface, null(), D3DTEXF_NONE) };
         _ = unsafe { self.done.Issue(D3DISSUE_END) };
-        _ = self.get_data(D3DGETDATA_FLUSH);
+        _ = self.get_data(true);
         copied
     }
 
     /// Whether Direct3D 9 is done with the last copy and everything before it. Returns the device's error if there is one.
     /// This flushes, so it should be called between the game's present and its next drawing, when the game has nothing to flush.
     pub(super) fn done(&self) -> Result<bool, HRESULT> {
-        query_done(self.get_data(D3DGETDATA_FLUSH))
+        query_done(self.get_data(true))
     }
 
     /// Waits until Direct3D 9 is done with the last copy and everything before it.
-    /// Returns the device's error if there is one, or [`SILENT`] if the time limit is reached.
+    /// Returns an error if the device failed or the time limit is reached.
     ///
-    /// This is called after the game has drawn its next frame. There is no flush for the first [`FLUSH_AFTER_MS`],
-    /// which keeps that drawing off the GPU until Direct3D 11 has read this frame.
+    /// This is called after the game has drawn its next frame. There is no flush at first, which keeps that drawing off the GPU
+    /// until Direct3D 11 has read this frame.
     pub(super) fn wait(&self) -> Result<(), HRESULT> {
-        let flush_from = now() + frequency().get() / 1000 * FLUSH_AFTER_MS;
-        wait_until(|| {
-            let flush = now() >= flush_from;
-            self.get_data(if flush { D3DGETDATA_FLUSH } else { 0 })
-        })
+        let mut poll = QueryPoll::new(now());
+        while !poll.check(now(), |flush| self.get_data(flush))? {
+            // We spin because waits are short and a sleep's granularity is a large part of a tick.
+            spin_loop();
+        }
+        Ok(())
     }
 
-    /// Checks the query with `flags`, which is `D3DGETDATA_FLUSH` or 0.
+    /// The answer of the last copy's query.
     /// Without a flush, the query is not guaranteed to ever answer anything but `S_FALSE`, even if the device is lost.
-    fn get_data(&self, flags: u32) -> HRESULT {
+    fn get_data(&self, flush: bool) -> HRESULT {
         #[cfg(test)]
-        if let Some(answer) = answer_of_direct3d_9(flags & D3DGETDATA_FLUSH != 0) {
+        if let Some(answer) = answer_of_direct3d_9(flush) {
             return answer;
         }
+        let flags = if flush { D3DGETDATA_FLUSH } else { 0 };
         let query = &self.done;
         // We use the vtable because the binding's method does not distinguish `S_FALSE` from other successes.
         unsafe { (query.vtable().GetData)(query.as_raw(), null_mut(), 0, flags) }
@@ -276,87 +237,5 @@ impl Picture {
             device.CreateTexture2D(&raw const desc, Some(&raw const data), Some(texture))
         })?;
         Self::new(device, texture)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{SILENT, wait_within};
-    use crate::clock::{frequency, now};
-    use crate::d3d9::failure::D3DERR_DEVICELOST;
-    use std::hint::spin_loop;
-    use windows::Win32::Foundation::{S_FALSE, S_OK};
-    use windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED;
-    use windows::core::HRESULT;
-
-    /// One second in clock ticks.
-    fn second() -> i64 {
-        frequency().get()
-    }
-
-    #[test]
-    fn wait_until_done() {
-        for done in [S_OK, HRESULT(2)] {
-            for not_yet in [0, 1, 10_000] {
-                let mut asked = 0;
-                let ended = wait_within(second(), || {
-                    asked += 1;
-                    if asked <= not_yet { S_FALSE } else { done }
-                });
-                assert_eq!(ended, Ok(()), "{done:?}");
-                assert_eq!(asked, not_yet + 1, "{done:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn wait_for_failed_device() {
-        for error in [D3DERR_DEVICELOST, DXGI_ERROR_DEVICE_REMOVED] {
-            for not_yet in [0, 3] {
-                let mut asked = 0;
-                let ended = wait_within(second(), || {
-                    asked += 1;
-                    if asked <= not_yet { S_FALSE } else { error }
-                });
-                assert_eq!(ended, Err(error));
-                assert_eq!(asked, not_yet + 1);
-            }
-        }
-    }
-
-    #[test]
-    fn wait_for_silent_device() {
-        let limit = second() / 100;
-        let began = now();
-        let mut asked = 0u64;
-        let ended = wait_within(limit, || {
-            asked += 1;
-            S_FALSE
-        });
-        assert_eq!(ended, Err(SILENT));
-        assert!(SILENT.is_err());
-        assert!(now() - began >= limit);
-        assert!(asked > 1);
-    }
-
-    #[test]
-    fn wait_with_suspended_thread() {
-        let limit = second() / 100;
-        for (later, expected) in [(S_OK, Ok(())), (S_FALSE, Err(SILENT))] {
-            let mut asked = 0;
-            let ended = wait_within(limit, || {
-                asked += 1;
-                if asked > 1 {
-                    return later;
-                }
-                let suspended = now();
-                while now() - suspended < limit {
-                    spin_loop();
-                }
-                S_FALSE
-            });
-            assert_eq!(ended, expected);
-            assert_eq!(asked, 2, "{later:?}");
-        }
     }
 }

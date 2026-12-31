@@ -4,7 +4,9 @@
 //! `d3d11.dll` and `dxgi.dll` are loaded at runtime and not imported. This way, a `dxgi.dll` that a tool put beside the game
 //! is passed over, and neither library is loaded for a device that cannot have a presenter (e.g. under Wine).
 
-use super::bridge::{Picture, wait_until};
+use super::bridge::Picture;
+use super::query::QueryPoll;
+use crate::clock::now;
 use crate::d3d9::failure::{Failure, filled, made, note_failure};
 use crate::d3d9::shaders::{INTEGER_PS, MAGNIFY_PS, MINIFY_PS, SCALE_VS};
 use crate::d3d9::{FilterShaders, GPU_THREAD_PRIORITY};
@@ -12,6 +14,7 @@ use crate::fnptr::module_export;
 use crate::size_u32;
 use neopatch_policy::display::{NonEmptySize, Presentation, Sampling};
 use std::ffi::c_void;
+use std::hint::spin_loop;
 use std::ptr::null_mut;
 use windows::Win32::Foundation::{HANDLE, HMODULE, HWND};
 use windows::Win32::Graphics::Direct3D::{
@@ -417,12 +420,17 @@ impl Scaler {
         unsafe { self.gpu.context.End(&self.read) };
     }
 
-    /// Waits until Direct3D 11 is done with everything up to the last mark (see [`Self::mark_read`]). Returns the device's error
-    /// if there is one (e.g. `DXGI_ERROR_DEVICE_REMOVED`), or `super::bridge::SILENT` if the time limit is reached.
+    /// Waits until Direct3D 11 is done with everything up to the last mark (see [`Self::mark_read`]).
+    /// Returns an error if the device failed or the time limit is reached.
     pub(super) fn wait_read(&self) -> Result<(), HRESULT> {
         let (read, context) = (&self.read, &self.gpu.context);
-        // This uses the vtable because the binding's method does not distinguish `S_FALSE` from other successes.
-        wait_until(|| unsafe { (context.vtable().GetData)(context.as_raw(), read.as_raw(), null_mut(), 0, 0) })
+        // Every check flushes. This uses the vtable because the binding's method does not distinguish `S_FALSE` from other successes.
+        let answer = || unsafe { (context.vtable().GetData)(context.as_raw(), read.as_raw(), null_mut(), 0, 0) };
+        let mut poll = QueryPoll::new(now());
+        while !poll.check(now(), |_| answer())? {
+            spin_loop();
+        }
+        Ok(())
     }
 
     /// Presents the back buffer.

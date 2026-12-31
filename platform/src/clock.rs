@@ -38,6 +38,11 @@ pub(crate) fn millis(ticks: i64) -> f64 {
     ticks as f64 * 1000. / frequency().get() as f64
 }
 
+/// Converts milliseconds to clock ticks.
+pub(crate) fn clock_ticks(millis: i64) -> i64 {
+    frequency().get() / 1000 * millis
+}
+
 /// A duration in clock ticks. Displayed in milliseconds with 3 decimal places.
 pub(crate) struct Millis(pub(crate) i64);
 
@@ -99,7 +104,7 @@ impl Timer {
 
 #[cfg(test)]
 mod tests {
-    use super::{Timer, frequency, now, ticks_to_100ns};
+    use super::{Timer, clock_ticks, frequency, now, ticks_to_100ns};
 
     #[test]
     fn conversion_to_100ns() {
@@ -110,7 +115,7 @@ mod tests {
     #[test]
     fn wait_until_deadline() {
         let timer = Timer::new();
-        for ahead in [frequency().get() / 100, -1] {
+        for ahead in [clock_ticks(10), -1] {
             let target = now() + ahead;
             let woke = timer.sleep_until(target);
             assert!(woke >= target, "{ahead}");

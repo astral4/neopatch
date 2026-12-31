@@ -28,6 +28,7 @@
 
 mod bridge;
 mod dummy_window;
+mod query;
 mod scaler;
 
 pub(super) use dummy_window::DummyWindow;
