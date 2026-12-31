@@ -16,7 +16,7 @@ use std::ptr::{with_exposed_provenance, with_exposed_provenance_mut};
 pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
     id: "th09",
     version: "v1.50a",
-    own_file_names: false,
+    shift_jis_archive: None,
     sites,
     frame: FrameCall::registers(0x0042_e6a6, 0x0042_dc40),
     replay: Some(ReplayLayout::Image(REPLAY_STATE)),

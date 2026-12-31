@@ -15,7 +15,7 @@ use neopatch_policy::x86::patch::{ImportCall, PatchSite, Register};
 pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
     id: "th13",
     version: "v1.00c",
-    own_file_names: false,
+    shift_jis_archive: None,
     sites,
     frame: FrameCall::stack_arg(0x0045_c607, 0x0045_d2f0),
     replay: Some(ReplayLayout::Objects(REPLAY_STATE)),

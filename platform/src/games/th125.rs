@@ -23,7 +23,7 @@ use windows_sys::Win32::Storage::FileSystem::CreateDirectoryA;
 pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
     id: "th125",
     version: "v1.00a",
-    own_file_names: false,
+    shift_jis_archive: None,
     sites,
     frame: FrameCall::stack_arg(0x0044_e327, 0x0044_f0d0),
     replay: Some(ReplayLayout::Objects(REPLAY_STATE)),

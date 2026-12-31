@@ -8,13 +8,14 @@ use crate::hooks::iat::IatHook;
 use crate::hooks::pass::Pass;
 use crate::log_once;
 use crate::untrusted::{Zeroable, read_string};
+use std::ffi::CStr;
 use std::ptr::{null, null_mut};
 use tracing::info;
 use windows_sys::Win32::Foundation::{HANDLE, HWND};
 use windows_sys::Win32::Globalization::{MB_ERR_INVALID_CHARS, MultiByteToWideChar};
 use windows_sys::Win32::Graphics::Gdi::{CreateFontW, HFONT, LF_FACESIZE};
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
-use windows_sys::Win32::Storage::FileSystem::{CreateFileW, DeleteFileW};
+use windows_sys::Win32::Storage::FileSystem::{CreateFileW, DeleteFileW, GetFileAttributesA, INVALID_FILE_ATTRIBUTES};
 use windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW;
 use windows_sys::core::{PCSTR, PCWSTR};
 
@@ -55,8 +56,16 @@ pub(crate) fn install(pass: &Pass) {
     }
 }
 
-/// Hooks the file imports of a program that names its own files in Shift-JIS.
-pub(crate) fn install_file_names(pass: &Pass) {
+/// Hooks the file imports of a program that names its own files in Shift-JIS. `archive` is the name of one of the game's archives.
+///
+/// This does nothing if the system finds the archive, since the game's files then have the names that the system decodes.
+/// The configuration cannot be used for this because the game writes it even if it then fails to start without its archives.
+pub(crate) fn install_file_names(archive: &CStr, pass: &Pass) {
+    // The name is relative, so it is looked up in the same directory as the names that the program opens.
+    if unsafe { GetFileAttributesA(archive.as_ptr().cast::<u8>()) } != INVALID_FILE_ATTRIBUTES {
+        info!(kind = "file_names_kept");
+        return;
+    }
     // SAFETY: Each hook is declared with its import's type.
     unsafe {
         REAL_CREATE_FILE_A.install(hook_create_file_a, pass);
@@ -305,16 +314,58 @@ unsafe extern "system" fn hook_delete_file_a(name: PCSTR) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Arg, FACE_CAP, widen_message, widen_name};
-    use std::ptr::null;
+    use super::{Arg, CreateFileAFn, FACE_CAP, GAME_CODEPAGE, install_file_names, widen_message, widen_name};
+    use crate::fnptr::raw_to_fn_ptr;
+    use crate::hooks::pass::Pass;
+    use crate::modules::host_import_slot;
+    use crate::test_support::scratch;
+    use std::env::{set_current_dir, temp_dir};
+    use std::ffi::CStr;
+    use std::fs::{create_dir, exists, read, write};
+    use std::mem::DropGuard;
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Globalization::GetACP;
+    use windows_sys::Win32::Storage::FileSystem::{CREATE_ALWAYS, CreateFileA, FILE_GENERIC_WRITE};
 
     const SJIS_TEXT: &[u8] = &[0x93, 0x8c, 0x95, 0xfb];
     const SJIS_TEXT_WIDE: &[u16] = &[0x6771, 0x65b9, 0];
     /// Invalid Shift-JIS due to ending in a lead byte.
     const BROKEN: &[u8] = &[0x41, 0x8d];
 
+    const ARCHIVE: &CStr = c"\x93\x8c\x95\xfb.dat";
+    const ARCHIVE_DECODED: &str = "\u{6771}\u{65b9}.dat";
+    const CONFIG: &CStr = c"\x93\x8c\x95\xfb.cfg";
+    const CONFIG_DECODED: &str = "\u{6771}\u{65b9}.cfg";
+
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain([0]).collect()
+    }
+
+    /// Changes the working directory to a new empty folder. Deleted when dropped.
+    fn enter_game_folder() -> impl Sized {
+        let folder = scratch("ansi");
+        create_dir(&*folder).unwrap();
+        set_current_dir(&*folder).unwrap();
+        DropGuard::new(folder, |folder| {
+            // A process' working directory cannot be deleted.
+            set_current_dir(temp_dir()).unwrap();
+            drop(folder);
+        })
+    }
+
+    fn create_file(create: CreateFileAFn, name: &CStr) {
+        let name = name.as_ptr().cast::<u8>();
+        let file = unsafe { create(name, FILE_GENERIC_WRITE, 0, null(), CREATE_ALWAYS, 0, null_mut()) };
+        assert_ne!(file, INVALID_HANDLE_VALUE);
+        unsafe { CloseHandle(file) };
+    }
+
+    /// Hooks the file imports, then creates the configuration through the import slot like the game does.
+    fn save_config() {
+        install_file_names(ARCHIVE, &unsafe { Pass::in_dll_main() });
+        let slot = host_import_slot("CreateFileA").unwrap();
+        create_file(unsafe { raw_to_fn_ptr(slot.held()) }.unwrap(), CONFIG);
     }
 
     #[test]
@@ -356,6 +407,38 @@ mod tests {
         assert_eq!(widened(b"\0"), None);
         assert_eq!(widened(&[BROKEN, &[0]].concat()), None);
         assert_eq!(widen_name(null(), FACE_CAP), None);
+    }
+
+    #[test]
+    fn system_named_archive() {
+        if unsafe { GetACP() } == GAME_CODEPAGE {
+            // The system decodes names like the game does.
+            return;
+        }
+        let _folder = enter_game_folder();
+        create_file(CreateFileA, ARCHIVE);
+
+        save_config();
+        assert!(!exists(CONFIG_DECODED).unwrap());
+
+        write(ARCHIVE_DECODED, "").unwrap();
+        write(CONFIG_DECODED, "kept").unwrap();
+        save_config();
+        assert_eq!(read(CONFIG_DECODED).unwrap(), b"kept");
+    }
+
+    #[test]
+    fn correctly_named_archive() {
+        if unsafe { GetACP() } == GAME_CODEPAGE {
+            return;
+        }
+        let _folder = enter_game_folder();
+        write(ARCHIVE_DECODED, "").unwrap();
+        // This is left behind by a failed start without neopatch.
+        create_file(CreateFileA, CONFIG);
+
+        save_config();
+        assert!(exists(CONFIG_DECODED).unwrap());
     }
 
     #[test]

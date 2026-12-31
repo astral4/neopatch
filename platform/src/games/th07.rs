@@ -13,7 +13,7 @@ use neopatch_policy::x86::patch::{DirectCall, ImportCall, PatchSite, Register};
 pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
     id: "th07",
     version: "v1.00b",
-    own_file_names: false,
+    shift_jis_archive: None,
     sites,
     frame: FrameCall::registers(0x0043_41f7, 0x0043_46e0),
     replay: Some(ReplayLayout::Image(REPLAY_STATE)),

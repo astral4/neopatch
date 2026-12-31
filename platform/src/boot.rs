@@ -9,7 +9,7 @@
 
 use crate::game_addr::host_slide;
 use crate::games::descriptor::ModeSource;
-use crate::games::{Host, detect, detect_wrapped, is_config_tool};
+use crate::games::{Host, config_tool_archive, detect, detect_wrapped};
 use crate::hooks::first_call::arm_host;
 use crate::hooks::pass::Pass;
 use crate::modules::{Location, set_our_dll_handle};
@@ -32,8 +32,8 @@ pub unsafe fn attach(hinst: HMODULE) {
     set_our_dll_handle(hinst);
     if let Some(host) = detect() {
         run(host, &unsafe { Pass::in_dll_main() });
-    } else if is_config_tool() {
-        ansi::install_file_names(&unsafe { Pass::in_dll_main() });
+    } else if let Some(archive) = config_tool_archive() {
+        ansi::install_file_names(archive, &unsafe { Pass::in_dll_main() });
     } else if let Some(wrapper) = detect_wrapped() {
         unsafe { arm_host(wrapper, after_wrapper) };
     }
@@ -118,8 +118,8 @@ fn run(host: Host, pass: &Pass) {
     console::install();
     tunables::install(pass);
     ansi::install(pass);
-    if desc.own_file_names {
-        ansi::install_file_names(pass);
+    if let Some(archive) = desc.shift_jis_archive {
+        ansi::install_file_names(archive, pass);
     }
     info!(kind = "boot_complete");
 }

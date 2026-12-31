@@ -7,15 +7,16 @@ use crate::hooks::patch::Site;
 use crate::pacing::{FrameCall, Frameskip, ReplayLayout};
 use neopatch_policy::config::Resolution;
 use neopatch_policy::dialog::DialogLayout;
+use std::ffi::CStr;
 
 /// A supported build of a game. Addresses assume that the game's image is at its preferred base.
 pub(crate) struct GameDescriptor {
     pub(crate) id: &'static str,
     pub(crate) version: &'static str,
-    /// Whether the game's file imports should read names in the game's code page (see [`crate::ansi::install_file_names`]).
-    /// This is for a game with non-ASCII file names (e.g. `東方紅魔郷.cfg` in th06). This should be `false`
-    /// for a game that builds paths from ones returned by the system, since those are in the system's code page.
-    pub(crate) own_file_names: bool,
+    /// The name of one of the game's archives in the game's code page if the game's file imports should read names in that code page
+    /// (see [`crate::ansi::install_file_names`]). This is for a game with non-ASCII file names (e.g. `東方紅魔郷.cfg` in th06).
+    /// This should be `None` for a game that builds paths from ones returned by the system, since those are in the system's code page.
+    pub(crate) shift_jis_archive: Option<&'static CStr>,
     /// The game's patch sites, not including those of the fields below.
     ///
     /// All sites are applied at once during boot since the game can reach any of them before creating Direct3D.

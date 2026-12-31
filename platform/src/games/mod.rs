@@ -62,7 +62,7 @@ mod th19;
 mod th20;
 
 pub(crate) use detect::{Host, detect, detect_wrapped};
-pub(crate) use th06::is_config_tool;
+pub(crate) use th06::config_tool_archive;
 
 use descriptor::GameDescriptor;
 

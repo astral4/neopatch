@@ -13,12 +13,13 @@ use crate::pacing::{
 use crate::untrusted::is_string;
 use crate::window::CREATE_WINDOW_EX_A;
 use neopatch_policy::x86::patch::{DirectCall, ImportCall, PatchSite, Register};
+use std::ffi::CStr;
 use std::ptr::with_exposed_provenance;
 
 pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
     id: "th06",
     version: "v1.02h",
-    own_file_names: true,
+    shift_jis_archive: Some(ARCHIVE_NAME),
     sites,
     frame: FrameCall::registers(0x0042_04ff, 0x0042_06e0),
     replay: Some(ReplayLayout::Image(REPLAY_STATE)),
@@ -31,6 +32,9 @@ pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
         captures: None,
     },
 };
+
+/// The name of the first archive that the game loads (`紅魔郷IN.dat` in Shift-JIS). The game does not start without it.
+const ARCHIVE_NAME: &CStr = c"\x8d\x67\x96\x82\x8b\xbdIN.dat";
 
 const CONFIG_MODE: ConfigMode = ConfigMode {
     windowed: unsafe { GameAddr::new(0x006c_6e4a) },
@@ -141,10 +145,14 @@ fn input_sites() -> Vec<Site> {
 const TOOL_CFG_NAME_VA: usize = 0x0040_9140;
 const TOOL_CFG_NAME: &[u8] = b"\x93\x8c\x95\xfb\x8d\x67\x96\x82\x8b\xbd.cfg";
 
-/// Whether the host is the game's configuration tool. It also loads the DLL because it uses DirectInput for its controller settings.
+/// The name of the game's archive if the host is the game's configuration tool. Returns `None` for any other host.
+///
+/// The tool also loads the DLL because it uses DirectInput for its controller settings.
 /// It accesses the game's configuration by the same Shift-JIS name that the game uses, so it needs the same file name hooks
 /// to find the same file outside a Japanese locale.
-pub(crate) fn is_config_tool() -> bool {
+pub(crate) fn config_tool_archive() -> Option<&'static CStr> {
     let at = live(TOOL_CFG_NAME_VA);
-    in_host_image(at, TOOL_CFG_NAME.len() + 1) && is_string(with_exposed_provenance::<u8>(at), TOOL_CFG_NAME)
+    let is_tool =
+        in_host_image(at, TOOL_CFG_NAME.len() + 1) && is_string(with_exposed_provenance::<u8>(at), TOOL_CFG_NAME);
+    is_tool.then_some(ARCHIVE_NAME)
 }
