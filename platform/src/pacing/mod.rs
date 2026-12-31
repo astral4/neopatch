@@ -14,7 +14,7 @@
 mod frameskip;
 mod replay;
 
-pub(crate) use frameskip::{CaptureQueue, Frameskip, FrameskipRead, undrawn_read_site};
+pub(crate) use frameskip::{CaptureQueue, Frameskip, FrameskipRead, ScreenshotKey, undrawn_read_site};
 pub(crate) use replay::{ImageStateLayout, InputWord, ObjectStateLayout, ReplayLayout, SharedFocus, SkipKey};
 
 use frameskip::leave_answers;
@@ -156,6 +156,7 @@ pub(crate) fn start(framerate: &Framerate, replay: Option<ReplayLayout>, framesk
         kind = "pacing",
         frame_function = %Hex(FRAME_FUNCTION.load(Ordering::Relaxed)),
         draw_interval = framerate.draw_interval,
+        screenshots = frameskip.screenshot_key.is_some(),
         captures = frameskip.captures.is_some(),
     );
 }

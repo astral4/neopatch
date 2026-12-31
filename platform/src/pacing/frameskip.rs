@@ -11,10 +11,11 @@
 //!
 //! An answer can only be read once. A read without an answer gets 0, which makes the game draw every tick,
 //! so ticks without a plan are drawn. Photo games also draw a tick if they have a picture to capture (see [`CaptureQueue`]).
+//! Most games also draw a tick if the player presses the screenshot key in it (see [`ScreenshotKey`]).
 
 use super::force_draw;
 use crate::fnptr::exposed_addr;
-use crate::game_addr::ObjectField;
+use crate::game_addr::{GameAddr, ObjectField};
 use crate::hooks::patch::Site;
 use crate::thread::MainToken;
 use neopatch_policy::pacer::Drawing;
@@ -49,6 +50,50 @@ impl CaptureQueue {
             // SAFETY: The object has `slots` requests.
             .map(|slot| unsafe { self.first.byte_add(slot * CAPTURE_STRIDE) })
             .any(|request| request.read(tok).is_some_and(|word| word >= 0))
+    }
+}
+
+/// Where a game keeps the state of its screenshot key.
+///
+/// The game only checks for a press of the key after drawing a tick, so a press in an undrawn tick would be lost.
+/// The tick must therefore be drawn even if the plan skips it.
+#[derive(Clone, Copy)]
+pub(crate) enum ScreenshotKey {
+    /// `bit` of the word `keys`, which has the keys newly pressed in the current tick.
+    Pressed { keys: GameAddr<u32>, bit: u32 },
+    /// `bit` of the word `keys`, which has the keys held in the current tick. `before` has the ones held in the previous tick.
+    Held {
+        keys: GameAddr<u32>,
+        before: GameAddr<u32>,
+        bit: u32,
+    },
+    /// `bit` of the word `keys` in an object, which has the keys newly pressed in the current tick.
+    PressedInObject { keys: ObjectField<u32>, bit: u32 },
+}
+
+impl ScreenshotKey {
+    /// The bit of the key from th11 onward.
+    const BIT: u32 = 0x4_0000;
+
+    /// The key from th11 onward, except for th19. `keys` is the word with the keys newly pressed in the current tick.
+    pub(crate) const fn new(keys: GameAddr<u32>) -> Self {
+        Self::Pressed { keys, bit: Self::BIT }
+    }
+
+    /// The key in th19, which keeps the word `keys` in an object.
+    pub(crate) const fn in_object(keys: ObjectField<u32>) -> Self {
+        Self::PressedInObject { keys, bit: Self::BIT }
+    }
+
+    /// Whether the key was newly pressed in the current tick.
+    fn is_pressed(self, tok: &MainToken) -> bool {
+        let (pressed, bit) = match self {
+            Self::Pressed { keys, bit } => (keys.read(), bit),
+            Self::Held { keys, before, bit } => (keys.read() & !before.read(), bit),
+            // There is no object yet early in the game's startup.
+            Self::PressedInObject { keys, bit } => (keys.read(tok).unwrap_or(0), bit),
+        };
+        pressed & bit != 0
     }
 }
 
@@ -87,6 +132,8 @@ pub(crate) struct Frameskip {
     pub(crate) test: FrameskipRead,
     /// The read for counting the ticks that a drawn frame stands for.
     pub(crate) count: FrameskipRead,
+    /// The screenshot key. `None` for th06, which has none, and for th08–th09.5, which also check for it after undrawn ticks.
+    pub(crate) screenshot_key: Option<ScreenshotKey>,
     /// The capture requests of a photo game. `None` for other games.
     pub(crate) captures: Option<CaptureQueue>,
 }
@@ -94,7 +141,8 @@ pub(crate) struct Frameskip {
 impl Frameskip {
     /// Whether the game needs the current tick drawn even if the plan skips it.
     pub(super) fn needs_draw(&self, tok: &MainToken) -> bool {
-        self.captures.is_some_and(|queue| queue.is_waiting(tok))
+        self.screenshot_key.is_some_and(|key| key.is_pressed(tok))
+            || self.captures.is_some_and(|queue| queue.is_waiting(tok))
     }
 
     /// The rewrites of both reads.
@@ -294,14 +342,26 @@ pub(super) mod test_hooks {
 mod tests {
     use super::{
         CAPTURE_STRIDE, COUNT_ANSWER, CaptureQueue, DRAW, Frameskip, FrameskipRead, NO_ANSWER, PASS, Register,
-        TEST_ANSWER, UNDRAWN_ANSWER, undrawn_read_site,
+        ScreenshotKey, TEST_ANSWER, UNDRAWN_ANSWER, answer_draw_test, undrawn_read_site,
     };
-    use crate::game_addr::{ObjectField, static_va};
+    use crate::game_addr::{GameAddr, ObjectField, static_va};
     use crate::games::ALL;
+    use crate::pacing::test_hooks::tick;
+    use crate::pacing::{present, start};
     use crate::thread::MainToken;
+    use neopatch_policy::config::Framerate;
+    use neopatch_policy::pacer::Drawing;
     use neopatch_policy::x86::patch::{PatchSite, call_target};
     use std::arch::asm;
+    use std::iter::repeat_with;
+    use std::num::NonZero;
     use std::sync::atomic::{AtomicI32, AtomicU32, AtomicUsize, Ordering};
+
+    /// The screenshot key's bit in [`KEYS`].
+    const BIT: u32 = 0x800;
+
+    /// The word with a game's keys.
+    static KEYS: AtomicU32 = AtomicU32::new(0);
 
     /// The initial values of `eax`, `ecx`, `edx`, `esi`, and `edi` in [`call_read_thunk`].
     const MARKS: [u32; 5] = [0xaaaa_aaaa, 0xcccc_cccc, 0xdddd_dddd, 0x5151_5151, 0xd1d1_d1d1];
@@ -310,6 +370,14 @@ mod tests {
     static CALLEE: AtomicUsize = AtomicUsize::new(0);
     static LEFT_ESI: AtomicU32 = AtomicU32::new(0);
     static LEFT_EDI: AtomicU32 = AtomicU32::new(0);
+
+    fn drawn(ticks: u32) -> Drawing {
+        Drawing::Drawn { ticks: NonZero::new(ticks).unwrap() }
+    }
+
+    fn keys() -> GameAddr<u32> {
+        unsafe { GameAddr::new(static_va(&KEYS)) }
+    }
 
     /// Calls the thunk at `thunk` with registers set to [`MARKS`]. Returns the registers' values after the call.
     fn call_read_thunk(thunk: usize) -> [u32; 5] {
@@ -385,6 +453,7 @@ mod tests {
                 setting: SETTING,
                 test: read,
                 count: read,
+                screenshot_key: None,
                 captures: None,
             };
             let [test, count] = frameskip.sites().map(|site| thunk_of(site.patch()));
@@ -394,6 +463,45 @@ mod tests {
 
         let undrawn = thunk_of(&undrawn_read_site(AT, SETTING));
         check_read_thunk(undrawn, 2, &UNDRAWN_ANSWER);
+    }
+
+    #[test]
+    fn screenshot_key_presses() {
+        const OTHERS: u32 = !BIT;
+
+        static BEFORE: AtomicU32 = AtomicU32::new(0);
+        static OBJECT: [AtomicU32; 5] = [const { AtomicU32::new(0) }; 5];
+        static POINTER: AtomicUsize = AtomicUsize::new(0);
+
+        let tok = MainToken::claim().unwrap();
+
+        let pressed = |held| {
+            KEYS.store(held, Ordering::Relaxed);
+            ScreenshotKey::Pressed { keys: keys(), bit: BIT }.is_pressed(&tok)
+        };
+        assert!(!pressed(OTHERS));
+        assert!(pressed(BIT));
+
+        let before = unsafe { GameAddr::new(static_va(&BEFORE)) };
+        let newly_held = |held_before, held| {
+            BEFORE.store(held_before, Ordering::Relaxed);
+            KEYS.store(held, Ordering::Relaxed);
+            ScreenshotKey::Held { keys: keys(), before, bit: BIT }.is_pressed(&tok)
+        };
+        assert!(!newly_held(0, OTHERS));
+        assert!(newly_held(OTHERS, BIT));
+        assert!(!newly_held(BIT, BIT));
+        assert!(!newly_held(BIT, 0));
+
+        let keys = unsafe { ObjectField::new(static_va(&POINTER), 0x10) };
+        let pressed_in_object = |held| {
+            OBJECT[4].store(held, Ordering::Relaxed);
+            ScreenshotKey::PressedInObject { keys, bit: BIT }.is_pressed(&tok)
+        };
+        assert!(!pressed_in_object(BIT));
+        POINTER.store(OBJECT.as_ptr().expose_provenance(), Ordering::Relaxed);
+        assert!(!pressed_in_object(OTHERS));
+        assert!(pressed_in_object(BIT));
     }
 
     #[test]
@@ -416,6 +524,44 @@ mod tests {
             assert_eq!(waiting(), expected, "{word}");
             OBJECT[word].store(-1, Ordering::Relaxed);
         }
+    }
+
+    #[test]
+    fn forced_draw() {
+        let read = |held| {
+            KEYS.store(held, Ordering::Relaxed);
+            let test = answer_draw_test();
+            let counts = [&COUNT_ANSWER, &UNDRAWN_ANSWER].map(|answer| answer.load(Ordering::Relaxed));
+            (test, counts)
+        };
+        let mut framerate = Framerate::default();
+        framerate.game_fps = NonZero::new(480);
+        let screenshot_key = Some(ScreenshotKey::Pressed { keys: keys(), bit: BIT });
+        start(
+            &framerate,
+            None,
+            Frameskip { screenshot_key, captures: None, ..ALL[0].frameskip },
+        );
+
+        // The render thread is not known yet.
+        TEST_ANSWER.store(PASS, Ordering::Relaxed);
+        assert_eq!(read(BIT), (PASS, [NO_ANSWER; 2]));
+
+        let mut tok = MainToken::claim().unwrap();
+        assert_eq!(tick(), Drawing::LeftToGame);
+        assert_eq!(read(BIT), (NO_ANSWER, [NO_ANSWER; 2]));
+
+        // The display's refresh rate is read for the first frame, so ticks are only spaced after it.
+        present(&mut tok, |_, _| ());
+        assert_eq!(tick(), drawn(1));
+        assert_eq!(read(BIT), (DRAW, [0; 2]));
+        assert_eq!(tick(), Drawing::Skipped);
+        assert_eq!(read(0), (PASS, [NO_ANSWER; 2]));
+        assert_eq!(tick(), Drawing::Skipped);
+        assert_eq!(read(BIT), (DRAW, [1; 2]));
+
+        // The forced draw took the undrawn ticks before it, but did not move the next planned one.
+        assert_eq!(repeat_with(tick).take(6).last(), Some(drawn(6)));
     }
 
     #[test]
@@ -443,6 +589,7 @@ mod tests {
             setting: 0x004d_0eb6,
             test: FrameskipRead::new(0x0044_f1f9, Register::Edx),
             count: FrameskipRead::new(0x0041_ae5c, Register::Ecx),
+            screenshot_key: None,
             captures: None,
         };
         let [test, count] = frameskip.sites();

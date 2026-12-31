@@ -78,7 +78,7 @@ impl Game {
         let mut config = Config::default();
         config.display.mode = mode;
         configure(&mut config);
-        let frameskip = Frameskip { captures, ..ALL[0].frameskip };
+        let frameskip = Frameskip { screenshot_key: None, captures, ..ALL[0].frameskip };
         start_pacing(&config.framerate, None, frameskip);
         settle_session(config, Resolution::R640x480);
         let _claimed = MainToken::claim().expect("the render thread is not claimed yet");

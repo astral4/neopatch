@@ -29,6 +29,7 @@ pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
         // No jump lands on the read's second instruction.
         test: FrameskipRead::cleared_al(0x0042_0709),
         count: FrameskipRead::new(0x0042_3f71, Register::Eax),
+        screenshot_key: None,
         captures: None,
     },
 };

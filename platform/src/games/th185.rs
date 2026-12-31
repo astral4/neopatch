@@ -7,8 +7,9 @@ use super::sites::{
 };
 use crate::d3d9::DIRECT3D_CREATE9;
 use crate::dialog::CREATE_DIALOG_PARAM_A;
+use crate::game_addr::GameAddr;
 use crate::hooks::patch::Site;
-use crate::pacing::{FrameCall, Frameskip, FrameskipRead};
+use crate::pacing::{FrameCall, Frameskip, FrameskipRead, ScreenshotKey};
 use crate::window::CREATE_WINDOW_EX_A;
 use neopatch_policy::x86::patch::{ImportCall, PatchSite, Register};
 
@@ -24,6 +25,7 @@ pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
         setting: 0x004d_54dc,
         test: FrameskipRead::new(0x0047_537c, Register::Eax),
         count: FrameskipRead::new(0x0047_4e64, Register::Eax),
+        screenshot_key: Some(ScreenshotKey::new(unsafe { GameAddr::new(0x004c_e400) })),
         captures: None,
     },
 };

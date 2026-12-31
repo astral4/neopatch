@@ -6,7 +6,9 @@ use crate::config_mode::ConfigMode;
 use crate::d3d8::DIRECT3D_CREATE8;
 use crate::game_addr::GameAddr;
 use crate::hooks::patch::Site;
-use crate::pacing::{FrameCall, Frameskip, FrameskipRead, ImageStateLayout, InputWord, ReplayLayout, SharedFocus};
+use crate::pacing::{
+    FrameCall, Frameskip, FrameskipRead, ImageStateLayout, InputWord, ReplayLayout, ScreenshotKey, SharedFocus,
+};
 use crate::window::CREATE_WINDOW_EX_A;
 use neopatch_policy::x86::patch::{DirectCall, ImportCall, PatchSite, Register};
 
@@ -22,9 +24,17 @@ pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
         setting: 0x0057_5a8b,
         test: FrameskipRead::new(0x0043_4908, Register::Eax),
         count: FrameskipRead::new(0x0043_90bd, Register::Eax),
+        screenshot_key: Some(ScreenshotKey::Held {
+            keys: HELD_KEYS,
+            before: unsafe { GameAddr::new(0x004b_9e54) },
+            bit: 0x800,
+        }),
         captures: None,
     },
 };
+
+/// The keys held in the current tick.
+const HELD_KEYS: GameAddr<u32> = unsafe { GameAddr::new(0x004b_9e4c) };
 
 const CONFIG_MODE: ConfigMode = ConfigMode {
     windowed: unsafe { GameAddr::new(0x0057_5a8a) },
@@ -37,7 +47,7 @@ const REPLAY_STATE: ImageStateLayout = ImageStateLayout {
     flags: unsafe { GameAddr::new(0x0062_f648) },
     replay_bit: 0x8,
     paused: unsafe { GameAddr::new(0x0062_f64c) },
-    input: InputWord::At(unsafe { GameAddr::new(0x004b_9e4c) }),
+    input: InputWord::At(HELD_KEYS),
     shared_focus: Some(SharedFocus {
         count: unsafe { GameAddr::new(0x0049_fe1c) },
         from: 10,

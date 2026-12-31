@@ -25,6 +25,7 @@ pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
         setting: 0x004b_353a,
         test: FrameskipRead::new(0x0042_dcef, Register::Ecx),
         count: FrameskipRead::new(0x0043_16b6, Register::Eax),
+        screenshot_key: None,
         captures: None,
     },
 };

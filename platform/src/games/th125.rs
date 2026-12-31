@@ -10,7 +10,9 @@ use crate::dialog::DIALOG_BOX_PARAM_A;
 use crate::fnptr::exposed_addr;
 use crate::game_addr::{GameAddr, ObjectField};
 use crate::hooks::patch::Site;
-use crate::pacing::{CaptureQueue, FrameCall, Frameskip, FrameskipRead, ObjectStateLayout, ReplayLayout, SkipKey};
+use crate::pacing::{
+    CaptureQueue, FrameCall, Frameskip, FrameskipRead, ObjectStateLayout, ReplayLayout, ScreenshotKey, SkipKey,
+};
 use crate::untrusted::read_string;
 use crate::window::CREATE_WINDOW_EX_A;
 use crate::{log_at, log_once};
@@ -32,6 +34,7 @@ pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
         setting: 0x004d_0eb6,
         test: FrameskipRead::new(0x0044_f1f9, Register::Edx),
         count: FrameskipRead::new(0x0041_ae5c, Register::Ecx),
+        screenshot_key: Some(ScreenshotKey::new(unsafe { GameAddr::new(0x004d_8dac) })),
         captures: Some(CaptureQueue {
             first: unsafe { ObjectField::new(0x004d_0cb4, 0) },
             slots: 4,

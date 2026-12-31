@@ -6,7 +6,7 @@ use crate::d3d9::DIRECT3D_CREATE9;
 use crate::dialog::{ConfigBit, DIALOG_BOX_PARAM_A};
 use crate::game_addr::{GameAddr, ObjectField};
 use crate::hooks::patch::Site;
-use crate::pacing::{FrameCall, Frameskip, FrameskipRead, ObjectStateLayout, ReplayLayout, SkipKey};
+use crate::pacing::{FrameCall, Frameskip, FrameskipRead, ObjectStateLayout, ReplayLayout, ScreenshotKey, SkipKey};
 use crate::window::CREATE_WINDOW_EX_A;
 use neopatch_policy::dialog::{AskEveryTimeBox, DialogLayout};
 use neopatch_policy::x86::patch::{ImportCall, PatchSite, Register};
@@ -23,6 +23,11 @@ pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
         setting: 0x0049_1d66,
         test: FrameskipRead::new(0x0043_947b, Register::Ecx),
         count: FrameskipRead::new(0x0041_366a, Register::Ecx),
+        screenshot_key: Some(ScreenshotKey::Pressed {
+            // The game keeps the newly pressed keys in the upper half of this word.
+            keys: unsafe { GameAddr::new(0x0047_4e34) },
+            bit: 0x0800_0000,
+        }),
         captures: None,
     },
 };
