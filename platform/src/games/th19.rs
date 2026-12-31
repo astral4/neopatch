@@ -1,17 +1,18 @@
 //! Touhou 19 ~ Unfinished Dream of All Living Ghost, `th19.exe` v1.10c.
 
-use super::descriptor::{GameDescriptor, ModeSource};
+use super::descriptor::GameDescriptor;
 use super::sites::{
-    TEN_RADIO_LAYOUT, anm_z_site, color_choice_site, forced_dialog_site, hidden_dialog_site, joy_get_pos_ex_sites,
-    stream_a8_fade_init_site, topmost_skip_site,
+    anm_z_site, color_choice_site, joy_get_pos_ex_sites, skipped_dialog_call_site, stream_a8_fade_init_site,
+    topmost_skip_site,
 };
+use crate::config_mode::{ConfigMode, SaveCalls};
 use crate::d3d9::DIRECT3D_CREATE9;
-use crate::dialog::CREATE_DIALOG_PARAM_W;
 use crate::dinput8::DIRECT_INPUT8_CREATE;
-use crate::game_addr::ObjectField;
+use crate::game_addr::{GameAddr, ObjectField};
 use crate::hooks::patch::Site;
 use crate::pacing::{FrameCall, Frameskip, FrameskipRead, ScreenshotKey};
 use crate::window::CREATE_WINDOW_EX_W;
+use neopatch_policy::mode_byte::ModeEncoding;
 use neopatch_policy::x86::patch::{ImportCall, PatchSite, Register};
 
 pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
@@ -21,7 +22,7 @@ pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
     sites,
     frame: FrameCall::registers(0x004b_777b, 0x004b_5fe0),
     replay: None,
-    mode: ModeSource::Dialog(TEN_RADIO_LAYOUT),
+    mode: CONFIG_MODE,
     frameskip: Frameskip {
         setting: 0x0062_bddc,
         test: FrameskipRead::new(0x004b_6136, Register::Eax),
@@ -31,8 +32,18 @@ pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
     },
 };
 
+const CONFIG_MODE: ConfigMode = ConfigMode {
+    encoding: ModeEncoding::ModeAndSize,
+    byte: unsafe { GameAddr::new(0x0062_bddb) },
+    unchosen_color: None,
+    saves: SaveCalls::new::<0>(
+        &[0x0040_1bf1, 0x0041_3c5f, 0x004b_7b75, 0x0051_aa7f, 0x0053_4664],
+        0x004d_6df0,
+    ),
+};
+
 fn sites() -> Vec<Site> {
-    [core_sites(), mode_sites(), dialog_sites(), input_sites()].concat()
+    [core_sites(), mode_sites(), input_sites()].concat()
 }
 
 const D3D_CREATE: ImportCall = ImportCall::Slot(0x0057_b38c);
@@ -54,6 +65,7 @@ fn core_sites() -> Vec<Site> {
         const { PatchSite::unconditional(0x004b_775f, &[0x75, 0x15], "fast input latency #2") },
         color_choice_site(0x004b_4bda, &[0x0f, 0x95, 0xc0]), // device init
         color_choice_site(0x004b_77e4, &[0x0f, 0x95, 0xc0]), // device reset
+        skipped_dialog_call_site(0x004b_737c, 0x004b_4080),
         // `movss [ebp-0x94], xmm3`. `edi` points to the matrix.
         anm_z_site!(
             0x004c_7713,
@@ -68,14 +80,6 @@ fn mode_sites() -> Vec<Site> {
     sites![
         PatchSite::nop(0x0053_6e6b, &[0x74, 0x64], "Option menu mode change skip (left)"),
         PatchSite::nop(0x0053_6fa3, &[0x74, 0x50], "Option menu mode change skip (right)"),
-    ]
-}
-
-fn dialog_sites() -> Vec<Site> {
-    sites![
-        forced_dialog_site(0x004b_40d7),
-        hidden_dialog_site(0x004b_429a),
-        CREATE_DIALOG_PARAM_W.call_site(0x004b_4121, ImportCall::Slot(0x0057_b258)),
     ]
 }
 

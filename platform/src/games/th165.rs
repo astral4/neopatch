@@ -1,18 +1,18 @@
 //! Touhou 16.5 ~ Violet Detector, `th165.exe` v1.00a.
 
-use super::descriptor::{GameDescriptor, ModeSource};
+use super::descriptor::GameDescriptor;
 use super::sites::{
-    FULLSCREEN_CHECKBOX_LAYOUT, anm_z_site, color_choice_site, forced_dialog_site, hidden_dialog_site,
-    joy_get_pos_ex_sites, stream_fade_init_site,
+    anm_z_site, color_choice_site, joy_get_pos_ex_sites, skipped_dialog_jump_sites, stream_fade_init_site,
 };
+use crate::config_mode::{ConfigMode, SaveCalls};
 use crate::d3d9::DIRECT3D_CREATE9;
-use crate::dialog::CREATE_DIALOG_PARAM_A;
 use crate::game_addr::{GameAddr, ObjectField};
 use crate::hooks::patch::Site;
 use crate::pacing::{
     CaptureQueue, FrameCall, Frameskip, FrameskipRead, ObjectStateLayout, ReplayLayout, ScreenshotKey, SkipKey,
 };
 use crate::window::CREATE_WINDOW_EX_A;
+use neopatch_policy::mode_byte::ModeEncoding;
 use neopatch_policy::x86::patch::{ImportCall, PatchSite, Register};
 
 pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
@@ -22,7 +22,7 @@ pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
     sites,
     frame: FrameCall::registers(0x0046_04b0, 0x0046_0f50),
     replay: Some(ReplayLayout::Objects(REPLAY_STATE)),
-    mode: ModeSource::Dialog(FULLSCREEN_CHECKBOX_LAYOUT),
+    mode: CONFIG_MODE,
     frameskip: Frameskip {
         setting: 0x004b_3d04,
         test: FrameskipRead::new(0x0046_1052, Register::Eax),
@@ -33,6 +33,13 @@ pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
             slots: 4,
         }),
     },
+};
+
+const CONFIG_MODE: ConfigMode = ConfigMode {
+    encoding: ModeEncoding::ModeAndSize,
+    byte: unsafe { GameAddr::new(0x004b_3d03) },
+    unchosen_color: None,
+    saves: SaveCalls::new::<4>(&[0x0045_3be4, 0x0046_0800], 0x0040_2200),
 };
 
 const REPLAY_STATE: ObjectStateLayout = ObjectStateLayout {
@@ -46,7 +53,13 @@ const REPLAY_STATE: ObjectStateLayout = ObjectStateLayout {
 };
 
 fn sites() -> Vec<Site> {
-    [core_sites(), result_panel_sites(), dialog_sites(), input_sites()].concat()
+    [
+        core_sites(),
+        result_panel_sites(),
+        skipped_dialog_jump_sites(0x0045_fcaa),
+        input_sites(),
+    ]
+    .concat()
 }
 
 fn core_sites() -> Vec<Site> {
@@ -88,14 +101,6 @@ fn result_panel_sites() -> Vec<Site> {
             before = ["cmp ecx, ebx", "je 2f"],
             after = ["2:"],
         ),
-    ]
-}
-
-fn dialog_sites() -> Vec<Site> {
-    sites![
-        forced_dialog_site(0x0045_fcaa),
-        hidden_dialog_site(0x0045_fcdd),
-        CREATE_DIALOG_PARAM_A.call_site(0x0045_fcd6, ImportCall::Slot(0x0049_6228)),
     ]
 }
 

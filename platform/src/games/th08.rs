@@ -1,6 +1,6 @@
 //! Touhou 8 ~ Imperishable Night, `th08.exe` v1.00d.
 
-use super::descriptor::{GameDescriptor, ModeSource};
+use super::descriptor::GameDescriptor;
 use super::sites::{color_choice_site, joy_get_pos_ex_sites};
 use crate::config_mode::{ConfigMode, SaveCalls};
 use crate::d3d8::DIRECT3D_CREATE8;
@@ -18,7 +18,7 @@ pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
     sites,
     frame: FrameCall::registers(0x0044_1b15, 0x0044_1e70),
     replay: Some(ReplayLayout::Image(REPLAY_STATE)),
-    mode: ModeSource::Config(CONFIG_MODE),
+    mode: CONFIG_MODE,
     frameskip: Frameskip {
         setting: 0x017c_e893,
         test: FrameskipRead::new(0x0044_1fa2, Register::Ecx),

@@ -1,12 +1,9 @@
 //! The contents of a game descriptor.
 
-use crate::config_mode::{ConfigMode, SaveCalls};
-use crate::dialog::ConfigBit;
+use crate::config_mode::ConfigMode;
 use crate::game_addr::host_slide;
 use crate::hooks::patch::Site;
 use crate::pacing::{FrameCall, Frameskip, ReplayLayout};
-use neopatch_policy::config::Resolution;
-use neopatch_policy::dialog::DialogLayout;
 use std::ffi::CStr;
 
 /// A supported build of a game. Addresses assume that the game's image is at its preferred base.
@@ -27,8 +24,8 @@ pub(crate) struct GameDescriptor {
     pub(super) frame: FrameCall,
     /// Where the game keeps its replay state.
     pub(crate) replay: Option<ReplayLayout>,
-    /// How a game's display mode is specified.
-    pub(crate) mode: ModeSource,
+    /// Where the game's configuration keeps its display mode.
+    pub(crate) mode: ConfigMode,
     /// The game's frameskip setting and its reads.
     pub(crate) frameskip: Frameskip,
 }
@@ -39,7 +36,7 @@ impl GameDescriptor {
         let mut sites = (self.sites)();
         sites.push(self.frame.site());
         sites.extend(self.frameskip.sites());
-        sites.extend(self.mode.save_sites());
+        sites.extend(self.mode.saves.sites());
         sites.extend(self.replay.and_then(|replay| replay.input_call_site()));
         sites
     }
@@ -51,41 +48,9 @@ impl GameDescriptor {
     }
 }
 
-/// How a game's display mode is specified.
-pub(crate) enum ModeSource {
-    /// Through its startup dialog. See [`crate::dialog`].
-    Dialog(DialogLayout<ConfigBit>),
-    /// Through a byte of its configuration file. Used for games without a startup dialog. See [`crate::config_mode`].
-    Config(ConfigMode),
-}
-
-impl ModeSource {
-    /// The framebuffer size that the game renders at if `configured` is the player's choice.
-    /// This is 640x480 for games that do not offer a choice.
-    pub(crate) const fn resolution(&self, configured: Resolution) -> Resolution {
-        match self {
-            Self::Dialog(layout) if layout.offers_sizes() => configured,
-            Self::Dialog(_) => Resolution::R640x480,
-            Self::Config(mode) => mode.encoding.resolution(configured),
-        }
-    }
-
-    /// The rewrites of the calls that save the configuration. Empty for a game with a startup dialog.
-    fn save_sites(&self) -> impl Iterator<Item = Site> {
-        let saves = match self {
-            Self::Config(mode) => Some(mode.saves),
-            Self::Dialog(_) => None,
-        };
-        saves.into_iter().flat_map(SaveCalls::sites)
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::ModeSource;
-    use crate::dialog::{CREATE_DIALOG_PARAM_A, CREATE_DIALOG_PARAM_W, DIALOG_BOX_PARAM_A};
     use crate::games::ALL;
-    use std::ptr::eq as ptr_eq;
 
     #[test]
     fn sites_of_descriptor_fields() {
@@ -110,26 +75,7 @@ mod tests {
 
         adds("th06", &[FRAME, TEST, COUNT, SAVE, INPUT]);
         adds("th07", &[FRAME, TEST, COUNT, SAVE]);
-        adds("th15", &[FRAME, TEST, COUNT]);
-    }
-
-    #[test]
-    fn dialog_hooks_and_layouts() {
-        // The dialog hooks panic in a game without a dialog layout.
-        let hooks = [
-            &CREATE_DIALOG_PARAM_A.watched,
-            &CREATE_DIALOG_PARAM_W.watched,
-            &DIALOG_BOX_PARAM_A.watched,
-        ];
-        for descriptor in ALL {
-            let hooked = descriptor
-                .all_sites()
-                .iter()
-                .filter_map(|site| site.import)
-                .any(|import| hooks.iter().any(|&hook| ptr_eq(hook, import)));
-            let has_layout = matches!(descriptor.mode, ModeSource::Dialog(_));
-            assert_eq!(hooked, has_layout, "{}", descriptor.id);
-        }
+        adds("th18", &[FRAME, TEST, COUNT, SAVE, SAVE]);
     }
 
     #[test]

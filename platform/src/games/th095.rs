@@ -1,6 +1,6 @@
 //! Touhou 9.5 ~ Shoot the Bullet, `th095.exe` v1.02a.
 
-use super::descriptor::{GameDescriptor, ModeSource};
+use super::descriptor::GameDescriptor;
 use super::sites::{color_choice_site, joy_get_pos_ex_sites};
 use crate::config_mode::{ConfigMode, SaveCalls};
 use crate::d3d8::DIRECT3D_CREATE8;
@@ -18,7 +18,7 @@ pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
     sites,
     frame: FrameCall::registers(0x0042_046f, 0x0042_0770),
     replay: Some(ReplayLayout::Objects(REPLAY_STATE)),
-    mode: ModeSource::Config(CONFIG_MODE),
+    mode: CONFIG_MODE,
     frameskip: Frameskip {
         setting: 0x004c_483c,
         test: FrameskipRead::new(0x0042_0861, Register::Ecx),

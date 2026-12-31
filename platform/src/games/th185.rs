@@ -1,16 +1,17 @@
 //! Touhou 18.5 ~ 100th Black Market, `th185.exe` v1.00a.
 
-use super::descriptor::{GameDescriptor, ModeSource};
+use super::descriptor::GameDescriptor;
 use super::sites::{
-    TEN_RADIO_LAYOUT, anm_z_site, color_choice_site, forced_dialog_site, hidden_dialog_site, joy_get_pos_ex_sites,
-    stream_a8_fade_init_site, topmost_skip_site,
+    anm_z_site, color_choice_site, joy_get_pos_ex_sites, skipped_dialog_call_site, stream_a8_fade_init_site,
+    topmost_skip_site,
 };
+use crate::config_mode::{ConfigMode, SaveCalls};
 use crate::d3d9::DIRECT3D_CREATE9;
-use crate::dialog::CREATE_DIALOG_PARAM_A;
 use crate::game_addr::GameAddr;
 use crate::hooks::patch::Site;
 use crate::pacing::{FrameCall, Frameskip, FrameskipRead, ScreenshotKey};
 use crate::window::CREATE_WINDOW_EX_A;
+use neopatch_policy::mode_byte::ModeEncoding;
 use neopatch_policy::x86::patch::{ImportCall, PatchSite, Register};
 
 pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
@@ -20,7 +21,7 @@ pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
     sites,
     frame: FrameCall::registers(0x0047_41e8, 0x0047_5290),
     replay: None,
-    mode: ModeSource::Dialog(TEN_RADIO_LAYOUT),
+    mode: CONFIG_MODE,
     frameskip: Frameskip {
         setting: 0x004d_54dc,
         test: FrameskipRead::new(0x0047_537c, Register::Eax),
@@ -30,8 +31,15 @@ pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
     },
 };
 
+const CONFIG_MODE: ConfigMode = ConfigMode {
+    encoding: ModeEncoding::ModeAndSize,
+    byte: unsafe { GameAddr::new(0x004d_54db) },
+    unchosen_color: None,
+    saves: SaveCalls::new::<4>(&[0x0045_c94c, 0x0047_4603], 0x0040_22f0),
+};
+
 fn sites() -> Vec<Site> {
-    [core_sites(), mode_sites(), dialog_sites(), input_sites()].concat()
+    [core_sites(), mode_sites(), input_sites()].concat()
 }
 
 const CREATE_WINDOW: ImportCall = ImportCall::Slot(0x004a_f228);
@@ -49,6 +57,7 @@ fn core_sites() -> Vec<Site> {
         const { PatchSite::unconditional(0x0047_41cc, &[0x75, 0x15], "fast input latency #2") },
         color_choice_site(0x0047_63b3, &[0x0f, 0x95, 0xc0]), // device init
         color_choice_site(0x0047_4251, &[0x0f, 0x95, 0xc0]), // device reset
+        skipped_dialog_call_site(0x0047_3ce7, 0x0047_6d10),
         anm_z_site!(0x0048_2755, 0x44c),
         stream_a8_fade_init_site(0x0048_c07d),
     ]
@@ -61,14 +70,6 @@ fn mode_sites() -> Vec<Site> {
     ]
 }
 
-fn dialog_sites() -> Vec<Site> {
-    sites![
-        forced_dialog_site(0x0047_6d52),
-        hidden_dialog_site(0x0047_6f03),
-        CREATE_DIALOG_PARAM_A.call_site(0x0047_6d97, ImportCall::Slot(0x004a_f238)),
-    ]
-}
-
 fn input_sites() -> Vec<Site> {
-    joy_get_pos_ex_sites(0x004a_f270, &[0x0047_3c09], &[0x0047_6f72])
+    joy_get_pos_ex_sites(0x004a_f270, &[0x0047_3c09], &[])
 }

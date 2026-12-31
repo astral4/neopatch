@@ -1,16 +1,16 @@
 //! Touhou 16 ~ Hidden Star in Four Seasons, `th16.exe` v1.00a.
 
-use super::descriptor::{GameDescriptor, ModeSource};
+use super::descriptor::GameDescriptor;
 use super::sites::{
-    FULLSCREEN_CHECKBOX_LAYOUT, anm_z_site, color_choice_site, forced_dialog_site, hidden_dialog_site,
-    joy_get_pos_ex_sites, stream_fade_init_site,
+    anm_z_site, color_choice_site, joy_get_pos_ex_sites, skipped_dialog_jump_sites, stream_fade_init_site,
 };
+use crate::config_mode::{ConfigMode, SaveCalls};
 use crate::d3d9::DIRECT3D_CREATE9;
-use crate::dialog::CREATE_DIALOG_PARAM_A;
 use crate::game_addr::{GameAddr, ObjectField};
 use crate::hooks::patch::Site;
 use crate::pacing::{FrameCall, Frameskip, FrameskipRead, ObjectStateLayout, ReplayLayout, ScreenshotKey, SkipKey};
 use crate::window::CREATE_WINDOW_EX_A;
+use neopatch_policy::mode_byte::ModeEncoding;
 use neopatch_policy::x86::patch::{ImportCall, PatchSite, Register};
 
 pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
@@ -20,7 +20,7 @@ pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
     sites,
     frame: FrameCall::registers(0x0045_9fa3, 0x0045_ac50),
     replay: Some(ReplayLayout::Objects(REPLAY_STATE)),
-    mode: ModeSource::Dialog(FULLSCREEN_CHECKBOX_LAYOUT),
+    mode: CONFIG_MODE,
     frameskip: Frameskip {
         setting: 0x004c_12c4,
         test: FrameskipRead::new(0x0045_ad6a, Register::Eax),
@@ -28,6 +28,13 @@ pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
         screenshot_key: Some(ScreenshotKey::new(unsafe { GameAddr::new(0x004a_50bc) })),
         captures: None,
     },
+};
+
+const CONFIG_MODE: ConfigMode = ConfigMode {
+    encoding: ModeEncoding::ModeAndSize,
+    byte: unsafe { GameAddr::new(0x004c_12c3) },
+    unchosen_color: None,
+    saves: SaveCalls::new::<4>(&[0x0045_a25f], 0x0040_2680),
 };
 
 const REPLAY_STATE: ObjectStateLayout = ObjectStateLayout {
@@ -41,7 +48,7 @@ const REPLAY_STATE: ObjectStateLayout = ObjectStateLayout {
 };
 
 fn sites() -> Vec<Site> {
-    [core_sites(), dialog_sites(), input_sites()].concat()
+    [core_sites(), skipped_dialog_jump_sites(0x0045_9ae9), input_sites()].concat()
 }
 
 fn core_sites() -> Vec<Site> {
@@ -56,14 +63,6 @@ fn core_sites() -> Vec<Site> {
         color_choice_site(0x0045_a014, &[0x0f, 0x95, 0xc0]), // device reset
         anm_z_site!(0x0046_70ff, 0x448),
         stream_fade_init_site(0x0047_144d),
-    ]
-}
-
-fn dialog_sites() -> Vec<Site> {
-    sites![
-        forced_dialog_site(0x0045_9ae9),
-        hidden_dialog_site(0x0045_9b1a),
-        CREATE_DIALOG_PARAM_A.call_site(0x0045_9b13, ImportCall::Slot(0x0048_b220)),
     ]
 }
 

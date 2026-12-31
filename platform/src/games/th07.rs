@@ -1,6 +1,6 @@
 //! Touhou 7 ~ Perfect Cherry Blossom, `th07.exe` v1.00b.
 
-use super::descriptor::{GameDescriptor, ModeSource};
+use super::descriptor::GameDescriptor;
 use super::sites::{color_choice_site, joy_get_pos_ex_sites, keyboard_reacquire_site};
 use crate::config_mode::{ConfigMode, SaveCalls};
 use crate::d3d8::DIRECT3D_CREATE8;
@@ -20,7 +20,7 @@ pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
     sites,
     frame: FrameCall::registers(0x0043_41f7, 0x0043_46e0),
     replay: Some(ReplayLayout::Image(REPLAY_STATE)),
-    mode: ModeSource::Config(CONFIG_MODE),
+    mode: CONFIG_MODE,
     frameskip: Frameskip {
         setting: 0x0057_5a8b,
         test: FrameskipRead::new(0x0043_4908, Register::Eax),

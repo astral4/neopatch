@@ -1,17 +1,15 @@
 //! Touhou 20 ~ Fossilized Wonders, `th20.exe` v1.00a.
 
-use super::descriptor::{GameDescriptor, ModeSource};
-use super::sites::{
-    TEN_RADIO_LAYOUT, color_choice_site, forced_dialog_site, hidden_dialog_site, joy_get_pos_ex_sites,
-    topmost_skip_site,
-};
+use super::descriptor::GameDescriptor;
+use super::sites::{color_choice_site, joy_get_pos_ex_sites, skipped_dialog_call_site, topmost_skip_site};
+use crate::config_mode::{ConfigMode, SaveCalls};
 use crate::d3d9::DIRECT3D_CREATE9;
-use crate::dialog::CREATE_DIALOG_PARAM_W;
 use crate::dinput8::DIRECT_INPUT8_CREATE;
 use crate::game_addr::{GameAddr, ObjectField};
 use crate::hooks::patch::Site;
 use crate::pacing::{FrameCall, Frameskip, FrameskipRead, ObjectStateLayout, ReplayLayout, ScreenshotKey, SkipKey};
 use crate::window::CREATE_WINDOW_EX_W;
+use neopatch_policy::mode_byte::ModeEncoding;
 use neopatch_policy::x86::patch::{ImportCall, PatchSite, Register};
 
 pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
@@ -21,7 +19,7 @@ pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
     sites,
     frame: FrameCall::registers(0x0041_eba3, 0x0041_9de0),
     replay: Some(ReplayLayout::Objects(REPLAY_STATE)),
-    mode: ModeSource::Dialog(TEN_RADIO_LAYOUT),
+    mode: CONFIG_MODE,
     frameskip: Frameskip {
         setting: 0x005c_4f84,
         test: FrameskipRead::new(0x0041_9f35, Register::Eax),
@@ -29,6 +27,13 @@ pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
         screenshot_key: Some(ScreenshotKey::new(unsafe { GameAddr::new(0x005b_8e40) })),
         captures: None,
     },
+};
+
+const CONFIG_MODE: ConfigMode = ConfigMode {
+    encoding: ModeEncoding::ModeAndSize,
+    byte: unsafe { GameAddr::new(0x005c_4f80) },
+    unchosen_color: None,
+    saves: SaveCalls::new::<0>(&[0x0041_aae6, 0x004d_d987], 0x0041_0e70),
 };
 
 const REPLAY_STATE: ObjectStateLayout = ObjectStateLayout {
@@ -42,12 +47,11 @@ const REPLAY_STATE: ObjectStateLayout = ObjectStateLayout {
 };
 
 fn sites() -> Vec<Site> {
-    [core_sites(), mode_sites(), dialog_sites(), input_sites()].concat()
+    [core_sites(), mode_sites(), input_sites()].concat()
 }
 
 const CREATE_WINDOW: ImportCall = ImportCall::Slot(0x0056_c298);
 const SET_WINDOW_POS_SLOT: usize = 0x0056_c22c;
-const CREATE_DIALOG: ImportCall = ImportCall::Slot(0x0056_c230);
 
 fn core_sites() -> Vec<Site> {
     sites![
@@ -66,6 +70,7 @@ fn core_sites() -> Vec<Site> {
         const { PatchSite::unconditional(0x0050_828e, &[0x74, 0x2c], "replay speed control skip") },
         color_choice_site(0x0041_c4fc, &[0x75, 0x09]), // device init
         color_choice_site(0x0041_ec2d, &[0x75, 0x0c]), // device reset
+        skipped_dialog_call_site(0x0041_e90b, 0x0041_ae70),
     ]
 }
 
@@ -76,19 +81,10 @@ fn mode_sites() -> Vec<Site> {
     ]
 }
 
-fn dialog_sites() -> Vec<Site> {
-    sites![
-        forced_dialog_site(0x0041_aef2),
-        hidden_dialog_site(0x0041_b1c7),
-        CREATE_DIALOG_PARAM_W.call_site(0x0041_af4a, CREATE_DIALOG), // Japanese template
-        CREATE_DIALOG_PARAM_W.call_site(0x0041_af77, CREATE_DIALOG), // English template
-    ]
-}
-
 fn input_sites() -> Vec<Site> {
     // The game uses the wide DirectInput interface, which the proxy's export returns unwrapped.
     // Its call of `DirectInput8Create` is rewritten so that its devices are wrapped.
-    let mut sites = joy_get_pos_ex_sites(0x0056_c2e4, &[], &[0x0042_0fb4, 0x0042_0fc4, 0x0042_07c2]);
+    let mut sites = joy_get_pos_ex_sites(0x0056_c2e4, &[], &[0x0042_0fb4, 0x0042_0fc4]);
     sites.push(DIRECT_INPUT8_CREATE.call_site(0x0042_0acf, ImportCall::Stub(0x0054_0660)));
     sites
 }

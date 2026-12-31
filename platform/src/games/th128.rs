@@ -1,15 +1,14 @@
 //! Touhou 12.8 ~ Fairy Wars, `th128.exe` v1.00a.
 
-use super::descriptor::{GameDescriptor, ModeSource};
-use super::sites::{
-    FOUR_RADIO_LAYOUT, anm_z_site, color_choice_site, fade_init_site, forced_dialog_site, joy_get_pos_ex_sites,
-};
+use super::descriptor::GameDescriptor;
+use super::sites::{anm_z_site, color_choice_site, fade_init_site, joy_get_pos_ex_sites, skipped_dialog_site};
+use crate::config_mode::{ConfigMode, SaveCalls};
 use crate::d3d9::DIRECT3D_CREATE9;
-use crate::dialog::DIALOG_BOX_PARAM_A;
 use crate::game_addr::{GameAddr, ObjectField};
 use crate::hooks::patch::Site;
 use crate::pacing::{FrameCall, Frameskip, FrameskipRead, ObjectStateLayout, ReplayLayout, ScreenshotKey, SkipKey};
 use crate::window::CREATE_WINDOW_EX_A;
+use neopatch_policy::mode_byte::ModeEncoding;
 use neopatch_policy::x86::patch::{ImportCall, PatchSite, Register};
 
 pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
@@ -19,7 +18,7 @@ pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
     sites,
     frame: FrameCall::stack_arg(0x0045_3d72, 0x0045_4bd0),
     replay: Some(ReplayLayout::Objects(REPLAY_STATE)),
-    mode: ModeSource::Dialog(FOUR_RADIO_LAYOUT),
+    mode: CONFIG_MODE,
     frameskip: Frameskip {
         setting: 0x004d_304e,
         test: FrameskipRead::new(0x0045_4cf9, Register::Ecx),
@@ -27,6 +26,13 @@ pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
         screenshot_key: Some(ScreenshotKey::new(unsafe { GameAddr::new(0x004d_b004) })),
         captures: None,
     },
+};
+
+const CONFIG_MODE: ConfigMode = ConfigMode {
+    encoding: ModeEncoding::Mode,
+    byte: unsafe { GameAddr::new(0x004d_304d) },
+    unchosen_color: None,
+    saves: SaveCalls::new::<4>(&[0x0045_4275], 0x0046_9ea0),
 };
 
 const REPLAY_STATE: ObjectStateLayout = ObjectStateLayout {
@@ -40,7 +46,7 @@ const REPLAY_STATE: ObjectStateLayout = ObjectStateLayout {
 };
 
 fn sites() -> Vec<Site> {
-    [core_sites(), dialog_sites(), input_sites()].concat()
+    [core_sites(), input_sites()].concat()
 }
 
 const D3D_CREATE: ImportCall = ImportCall::Slot(0x0049_a298);
@@ -70,13 +76,7 @@ fn core_sites() -> Vec<Site> {
         fade_init_site!(0x0046_d526, "edi", 0x14, [0x89, 0x47, 0x60, 0x89, 0x47, 0x64]),
         fade_init_site!(0x0046_ca40, "edi", 0x14, [0x89, 0x47, 0x60, 0x89, 0x47, 0x64]),
         const { PatchSite::unconditional(0x0043_36b4, &[0x74, 0x1c], "F10 mode toggle skip") },
-    ]
-}
-
-fn dialog_sites() -> Vec<Site> {
-    sites![
-        forced_dialog_site(0x0045_3aeb),
-        DIALOG_BOX_PARAM_A.call_site(0x0045_3b03, ImportCall::Slot(0x0049_a1f8)),
+        skipped_dialog_site(0x0045_3aeb, 0x1c),
     ]
 }
 

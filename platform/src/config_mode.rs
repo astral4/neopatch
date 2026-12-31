@@ -1,4 +1,4 @@
-//! Display mode selection for games without a startup dialog (th06–th09.5).
+//! Display mode selection through the game's configuration.
 //!
 //! The games read their display mode from a byte of their configuration, which they load from a file. While a game runs,
 //! the byte has the mode chosen in `neopatch.ini`. While the game saves its configuration, the byte has the player's own value,
@@ -6,6 +6,7 @@
 //! since patch sites skip the keys and menu options that change the mode, and the game does not receive the window messages that do.
 //!
 //! We first set the byte when the game creates Direct3D, which is after it loads its configuration and before it creates its window.
+//! th11 onward also read the byte before that, but only the value that they read again for the window has an effect.
 
 use crate::Hex;
 use crate::fnptr::exposed_addr;
@@ -97,12 +98,13 @@ fn set(byte: GameAddr<u8>, value: u8) {
 }
 
 /// Sets the display mode and color depth in the game's configuration.
-/// Does nothing for a game with a startup dialog.
-/// This is called every time the game creates Direct3D. th07–th09.5 do so again when they recreate their device.
+/// This is called every time the game creates Direct3D. th07 onward do so again when they recreate their device.
+///
+/// # Panics
+///
+/// Panics if [`install`] was not called.
 pub(crate) fn apply() {
-    let Some(mode) = MODE_BYTE.get() else {
-        return;
-    };
+    let mode = MODE_BYTE.get().unwrap();
     let found = mode.byte.read();
     let first = mode.players.set(found).is_ok();
     set(mode.byte, mode.ours);

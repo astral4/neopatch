@@ -1,14 +1,14 @@
 //! Touhou 10 ~ Mountain of Faith, `th10.exe` v1.00a.
 
-use super::descriptor::{GameDescriptor, ModeSource};
+use super::descriptor::GameDescriptor;
 use super::sites::{anm_z_site, color_choice_site, fade_init_site, joy_get_pos_ex_sites};
+use crate::config_mode::{ConfigMode, SaveCalls};
 use crate::d3d9::DIRECT3D_CREATE9;
-use crate::dialog::{ConfigBit, DIALOG_BOX_PARAM_A};
 use crate::game_addr::{GameAddr, ObjectField};
 use crate::hooks::patch::Site;
 use crate::pacing::{FrameCall, Frameskip, FrameskipRead, ObjectStateLayout, ReplayLayout, ScreenshotKey, SkipKey};
 use crate::window::CREATE_WINDOW_EX_A;
-use neopatch_policy::dialog::{AskEveryTimeBox, DialogLayout};
+use neopatch_policy::mode_byte::ModeEncoding;
 use neopatch_policy::x86::patch::{ImportCall, PatchSite, Register};
 
 pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
@@ -18,7 +18,7 @@ pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
     sites,
     frame: FrameCall::stack_arg(0x0043_8d31, 0x0043_9390),
     replay: Some(ReplayLayout::Objects(REPLAY_STATE)),
-    mode: ModeSource::Dialog(DIALOG_LAYOUT),
+    mode: CONFIG_MODE,
     frameskip: Frameskip {
         setting: 0x0049_1d66,
         test: FrameskipRead::new(0x0043_947b, Register::Ecx),
@@ -32,18 +32,11 @@ pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
     },
 };
 
-// The dialog's procedure always checks the "ask every time" box and saves its state when the dialog ends.
-// Without `ask`, a dialog that neopatch forces open would turn the setting on.
-const DIALOG_LAYOUT: DialogLayout<ConfigBit> = DialogLayout::ModeButtons {
-    fullscreen: 0xc9,
-    windowed: 0xcb,
-    ask: AskEveryTimeBox {
-        checkbox: 0xca,
-        setting: ConfigBit {
-            word: unsafe { GameAddr::new(0x0049_1d78) },
-            bit: 0x100,
-        },
-    },
+const CONFIG_MODE: ConfigMode = ConfigMode {
+    encoding: ModeEncoding::Mode,
+    byte: unsafe { GameAddr::new(0x0049_1d65) },
+    unchosen_color: None,
+    saves: SaveCalls::new::<8>(&[0x0043_8f09], 0x0044_b540),
 };
 
 const REPLAY_STATE: ObjectStateLayout = ObjectStateLayout {
@@ -57,7 +50,7 @@ const REPLAY_STATE: ObjectStateLayout = ObjectStateLayout {
 };
 
 fn sites() -> Vec<Site> {
-    [core_sites(), dialog_sites(), input_sites()].concat()
+    [core_sites(), input_sites()].concat()
 }
 
 const D3D_CREATE: ImportCall = ImportCall::Stub(0x0045_2176);
@@ -97,14 +90,8 @@ fn core_sites() -> Vec<Site> {
         // This is the same fix as `stream_fade_init_site` for th10's stream object, which has a different constructor.
         // The displaced instruction is `mov [esi+0x10], 1`.
         fade_init_site!(0x0044_d6cb, "esi", 0x14, [0xc7, 0x46, 0x10, 0x01, 0x00, 0x00, 0x00]),
-    ]
-}
-
-fn dialog_sites() -> Vec<Site> {
-    sites![
-        // This jump skips the dialog unless the configuration says to ask every time.
-        PatchSite::nop(0x0043_8b7b, &[0x74, 0x21], "force startup dialog"),
-        DIALOG_BOX_PARAM_A.call_site(0x0043_8b8c, ImportCall::Slot(0x0046_6264)),
+        // As shipped, this jump is only taken if the configuration does not say to ask every time.
+        const { PatchSite::unconditional(0x0043_8b7b, &[0x74, 0x21], "startup dialog skip") },
     ]
 }
 

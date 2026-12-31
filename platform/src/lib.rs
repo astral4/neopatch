@@ -13,7 +13,6 @@ mod console;
 mod crash;
 mod d3d8;
 mod d3d9;
-mod dialog;
 pub mod dinput8;
 mod fnptr;
 mod game_addr;

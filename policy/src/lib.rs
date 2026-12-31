@@ -3,7 +3,6 @@
 #![forbid(unsafe_code)]
 
 pub mod config;
-pub mod dialog;
 pub mod display;
 pub mod logfmt;
 pub mod mode_byte;

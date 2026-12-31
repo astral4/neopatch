@@ -111,7 +111,7 @@ impl DisplayMode {
 }
 
 /// Display modes used by the game.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub enum GameFacingMode {
     Windowed,
     Fullscreen,

@@ -1,6 +1,6 @@
 //! Touhou 6 ~ the Embodiment of Scarlet Devil, `東方紅魔郷.exe` v1.02h.
 
-use super::descriptor::{GameDescriptor, ModeSource};
+use super::descriptor::GameDescriptor;
 use super::sites::{color_choice_site, joy_get_pos_ex_sites, keyboard_reacquire_site};
 use crate::config_mode::{ConfigMode, SaveCalls};
 use crate::d3d8::DIRECT3D_CREATE8;
@@ -24,7 +24,7 @@ pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
     sites,
     frame: FrameCall::registers(0x0042_04ff, 0x0042_06e0),
     replay: Some(ReplayLayout::Image(REPLAY_STATE)),
-    mode: ModeSource::Config(CONFIG_MODE),
+    mode: CONFIG_MODE,
     frameskip: Frameskip {
         setting: 0x006c_6e4b,
         // No jump lands on the read's second instruction.

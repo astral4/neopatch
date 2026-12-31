@@ -8,14 +8,11 @@
 //!   Applying them is the last step that can fail, so if the boot fails, then the game runs vanilla apart from its log.
 
 use crate::game_addr::host_slide;
-use crate::games::descriptor::ModeSource;
 use crate::games::{Host, config_tool_archive, detect, detect_wrapped};
 use crate::hooks::first_call::arm_host;
 use crate::hooks::pass::Pass;
 use crate::modules::{Location, set_our_dll_handle};
-use crate::{
-    Hex, ansi, config_mode, console, crash, d3d9, dialog, log, pacing, render_entry, screen, session, tunables,
-};
+use crate::{Hex, ansi, config_mode, console, crash, d3d9, log, pacing, render_entry, screen, session, tunables};
 use neopatch_policy::config::{Config, Ignored, decode_text};
 use std::env::current_exe;
 use std::fs::read;
@@ -103,11 +100,8 @@ fn run(host: Host, pass: &Pass) {
     };
     info!(kind = "patches_applied", sites = applied.len());
     pacing::start(&cfg.framerate, desc.replay, desc.frameskip);
-    let resolution = desc.mode.resolution(cfg.display.resolution);
-    match desc.mode {
-        ModeSource::Config(mode) => config_mode::install(mode, cfg.display.mode.game_facing(), resolution),
-        ModeSource::Dialog(layout) => dialog::install(layout),
-    }
+    let resolution = desc.mode.encoding.resolution(cfg.display.resolution);
+    config_mode::install(desc.mode, cfg.display.mode.game_facing(), resolution);
     session::settle(cfg, resolution);
     render_entry::arm(applied);
 

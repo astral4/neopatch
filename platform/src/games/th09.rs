@@ -1,6 +1,6 @@
 //! Touhou 9 ~ Phantasmagoria of Flower View, `th09.exe` v1.50a.
 
-use super::descriptor::{GameDescriptor, ModeSource};
+use super::descriptor::GameDescriptor;
 use super::sites::{color_choice_site, joy_get_pos_ex_sites};
 use crate::config_mode::{ConfigMode, SaveCalls};
 use crate::d3d8::DIRECT3D_CREATE8;
@@ -21,7 +21,7 @@ pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
     sites,
     frame: FrameCall::registers(0x0042_e6a6, 0x0042_dc40),
     replay: Some(ReplayLayout::Image(REPLAY_STATE)),
-    mode: ModeSource::Config(CONFIG_MODE),
+    mode: CONFIG_MODE,
     frameskip: Frameskip {
         setting: 0x004b_353a,
         test: FrameskipRead::new(0x0042_dcef, Register::Ecx),

@@ -292,6 +292,12 @@ impl DirectCall {
     pub const fn rewrite(self, hook: usize, name: &'static str) -> PatchSite {
         PatchSite::call(self.at, &call_rel32(self.at, self.callee), hook, name)
     }
+
+    /// A site that removes this call. The callee must not pop stack arguments or return a value that the game uses.
+    #[must_use]
+    pub const fn skip(self, name: &'static str) -> PatchSite {
+        PatchSite::nop(self.at, &call_rel32(self.at, self.callee), name)
+    }
 }
 
 /// The bytes of a rel32 `call` at `from` to `to`.
@@ -381,6 +387,16 @@ mod tests {
         assert_eq!(stub(0x0043_8bc3).expected(), &[0xe8, 0xae, 0x95, 0x01, 0x00]);
         assert_eq!(stub(0x0043_9702).expected(), &[0xe8, 0x6f, 0x8a, 0x01, 0x00]);
         assert_eq!(called(&stub(0x0043_8bc3)), HOOK);
+    }
+
+    #[test]
+    fn skipped_call() {
+        // th18
+        let site = DirectCall { at: 0x0047_174d, callee: 0x0047_4850 }.skip("skip");
+        for site in [site, site.rebase(SLIDE)] {
+            assert_eq!(site.expected(), &[0xe8, 0xfe, 0x30, 0x00, 0x00]);
+            assert_eq!(site.replacement(), &[NOP; 5]);
+        }
     }
 
     #[test]

@@ -1,10 +1,8 @@
-//! Patch sites and dialog layouts shared by multiple games.
+//! Patch sites shared by multiple games.
 
-use crate::dialog::ConfigBit;
 use crate::hooks::patch::Site;
 use crate::joystick::JOY_GET_POS_EX;
-use neopatch_policy::dialog::{DialogLayout, SizeRadios};
-use neopatch_policy::x86::patch::{ImportCall, PatchSite};
+use neopatch_policy::x86::patch::{DirectCall, ImportCall, PatchSite};
 use std::iter::chain;
 
 /// Removes a `SetWindowPos` call made by th18–th20 when the game is activated or deactivated.
@@ -82,40 +80,29 @@ pub(super) fn stream_7c_fade_init_site(addr: usize) -> PatchSite {
     fade_init_site!(addr, "esi", 0x14, [0x89, 0x46, 0x60, 0x89, 0x46, 0x64])
 }
 
-/// The startup dialog for th11–th13.
-pub(super) const FOUR_RADIO_LAYOUT: DialogLayout<ConfigBit> = DialogLayout::ModeRadios {
-    first: 0xcc,
-    last: 0xcf,
-    fullscreen: 0xcc,
-    windowed: 0xcd,
-    ok: 0xd0,
-};
-
-/// The startup dialog for th14–th17.
-pub(super) const FULLSCREEN_CHECKBOX_LAYOUT: DialogLayout<ConfigBit> = DialogLayout::FullscreenCheckbox {
-    checkbox: 0xcb,
-    sizes: SizeRadios { r640x480: 0xcd, r960x720: 0xce, r1280x960: 0xcf },
-    ok: 0xd0,
-};
-
-/// The startup dialog for th18–th20.
-pub(super) const TEN_RADIO_LAYOUT: DialogLayout<ConfigBit> = DialogLayout::ModeSizeRadios {
-    first: 0xcf,
-    last: 0xd8,
-    fullscreen: SizeRadios { r640x480: 0xd3, r960x720: 0xd2, r1280x960: 0xd1 },
-    windowed: SizeRadios { r640x480: 0xd8, r960x720: 0xd7, r1280x960: 0xd6 },
-    ok: 0xce,
-};
-
-/// Makes the game always create its startup dialog. Used for th11–th20.
-pub(super) fn forced_dialog_site(addr: usize) -> PatchSite {
-    // As shipped, this jump is only taken if the configuration says to ask every time.
-    PatchSite::unconditional(addr, &[0x75], "force startup dialog")
+/// Makes the game never create its startup dialog. Used for th11–th13.
+///
+/// As shipped, the jump at `addr` goes to the dialog's creation if the configuration says to ask every time.
+/// Otherwise, the game tests whether Alt is held. The jump now always goes `distance` bytes ahead, which is past the dialog.
+pub(super) fn skipped_dialog_site(addr: usize, distance: u8) -> PatchSite {
+    PatchSite::replace(addr, &[0x75, 0x07], &[0xeb, distance], "startup dialog skip")
 }
 
-/// Makes the game create its startup dialog hidden; i.e. with `SW_HIDE` instead of `SW_SHOW`. Used for th14–th20.
-pub(super) fn hidden_dialog_site(addr: usize) -> PatchSite {
-    PatchSite::replace(addr, &[0x05], &[0x00], "force dialog hidden")
+/// [`skipped_dialog_site`] for th14–th17, where the dialog's code is too long for a short jump past it.
+///
+/// As shipped, the jump at `addr` goes to the dialog's creation if the configuration says to ask every time.
+/// Otherwise, a second jump goes past the dialog if Alt is not held. The first one is now never taken and the second one always is.
+pub(super) fn skipped_dialog_jump_sites(addr: usize) -> Vec<Site> {
+    sites![
+        PatchSite::nop(addr, &[0x75, 0x16], "startup dialog skip (ask every time)"),
+        PatchSite::unconditional(addr + 0x12, &[0x0f, 0x84], "startup dialog skip (Alt)"),
+    ]
+}
+
+/// [`skipped_dialog_site`] for th18–th20, which have a function at `callee` for the dialog that they only call at `at`.
+/// It decides whether to create the dialog and returns nothing.
+pub(super) fn skipped_dialog_call_site(at: usize, callee: usize) -> PatchSite {
+    DirectCall { at, callee }.skip("startup dialog skip")
 }
 
 /// Fixes the keyboard staying unresponsive in th06 and th07 after another window had focus.
@@ -139,7 +126,7 @@ pub(super) fn keyboard_reacquire_site(addr: usize) -> PatchSite {
 ///
 /// Every game probes each controller ID at startup. The probe either has a call for each ID or loads the address once.
 /// th06–th17 also call the function for the stick and then for the buttons if DirectInput did not find a controller.
-/// th18–th20 also call it in the loop of their startup dialog.
+/// th18–th20 also call it in the loop of their startup dialog, which is skipped. Only th19 lists this call since it has other callers.
 pub(super) fn joy_get_pos_ex_sites(slot: usize, loads: &[usize], calls: &[usize]) -> Vec<Site> {
     let loads = loads.iter().map(|&addr| JOY_GET_POS_EX.load_site(addr, slot));
     let calls = calls

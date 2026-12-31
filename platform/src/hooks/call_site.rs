@@ -1,8 +1,8 @@
 //! Hooks for the game's imports that are the targets of rewritten call sites. These never write to the import's slot.
 //!
 //! - A [`CallSiteHook`] forwards to whatever the slot currently holds so a tool that took the slot still sees the call.
-//!   thcrap's translated window title and dialogs depend on this. Since the hook is never in the slot,
-//!   a tool that chains to the function it displaced (e.g. thprac's `joyGetPosEx` hook) does not call back into it.
+//!   thcrap's translated window title depends on this. Since the hook is never in the slot, a tool that chains to
+//!   the function it displaced (e.g. thprac's `joyGetPosEx` hook) does not call back into it.
 //! - A [`CallSiteImport`] cannot forward through the slot (e.g. thcrap's `Direct3DCreate9` hook creates the object itself).
 //!   A tool that takes the slot is bypassed and reported.
 //!

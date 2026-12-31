@@ -1,12 +1,11 @@
 //! Touhou 12.5 ~ Double Spoiler, `th125.exe` v1.00a.
 
-use super::descriptor::{GameDescriptor, ModeSource};
+use super::descriptor::GameDescriptor;
 use super::sites::{
-    FOUR_RADIO_LAYOUT, anm_z_site, color_choice_site, forced_dialog_site, joy_get_pos_ex_sites,
-    stream_7c_fade_init_site,
+    anm_z_site, color_choice_site, joy_get_pos_ex_sites, skipped_dialog_site, stream_7c_fade_init_site,
 };
+use crate::config_mode::{ConfigMode, SaveCalls};
 use crate::d3d9::DIRECT3D_CREATE9;
-use crate::dialog::DIALOG_BOX_PARAM_A;
 use crate::fnptr::exposed_addr;
 use crate::game_addr::{GameAddr, ObjectField};
 use crate::hooks::patch::Site;
@@ -16,6 +15,7 @@ use crate::pacing::{
 use crate::untrusted::read_string;
 use crate::window::CREATE_WINDOW_EX_A;
 use crate::{log_at, log_once};
+use neopatch_policy::mode_byte::ModeEncoding;
 use neopatch_policy::x86::patch::{DirectCall, ImportCall, PatchSite, Register};
 use std::arch::naked_asm;
 use std::ptr::null;
@@ -29,7 +29,7 @@ pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
     sites,
     frame: FrameCall::stack_arg(0x0044_e327, 0x0044_f0d0),
     replay: Some(ReplayLayout::Objects(REPLAY_STATE)),
-    mode: ModeSource::Dialog(FOUR_RADIO_LAYOUT),
+    mode: CONFIG_MODE,
     frameskip: Frameskip {
         setting: 0x004d_0eb6,
         test: FrameskipRead::new(0x0044_f1f9, Register::Edx),
@@ -40,6 +40,13 @@ pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
             slots: 4,
         }),
     },
+};
+
+const CONFIG_MODE: ConfigMode = ConfigMode {
+    encoding: ModeEncoding::Mode,
+    byte: unsafe { GameAddr::new(0x004d_0eb5) },
+    unchosen_color: None,
+    saves: SaveCalls::new::<4>(&[0x0044_e825], 0x0046_32c0),
 };
 
 const REPLAY_STATE: ObjectStateLayout = ObjectStateLayout {
@@ -53,7 +60,7 @@ const REPLAY_STATE: ObjectStateLayout = ObjectStateLayout {
 };
 
 fn sites() -> Vec<Site> {
-    [core_sites(), screenshot_sites(), dialog_sites(), input_sites()].concat()
+    [core_sites(), screenshot_sites(), input_sites()].concat()
 }
 
 const D3D_CREATE: ImportCall = ImportCall::Stub(0x0046_b1f6);
@@ -80,6 +87,7 @@ fn core_sites() -> Vec<Site> {
         ),
         stream_7c_fade_init_site(0x0046_6565),
         const { PatchSite::unconditional(0x0042_8c24, &[0x74, 0x1c], "F10 mode toggle skip") },
+        skipped_dialog_site(0x0044_e0d9, 0x1c),
     ]
 }
 
@@ -91,13 +99,6 @@ fn screenshot_sites() -> Vec<Site> {
         exposed_addr(screenshot_folder_trampoline),
         "screenshot folder made in the save folder"
     )]
-}
-
-fn dialog_sites() -> Vec<Site> {
-    sites![
-        forced_dialog_site(0x0044_e0d9),
-        DIALOG_BOX_PARAM_A.call_site(0x0044_e0f1, ImportCall::Slot(0x0049_7208)),
-    ]
 }
 
 fn input_sites() -> Vec<Site> {

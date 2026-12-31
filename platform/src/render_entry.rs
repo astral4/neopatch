@@ -19,7 +19,7 @@ pub(crate) fn arm(applied: Applied) {
 }
 
 /// Called at the start of every `Direct3DCreate8` or `Direct3DCreate9` call by the game, before the game creates its window.
-/// The first call claims the calling thread as the render thread. Every call sets the display mode of a game without a startup dialog.
+/// The first call claims the calling thread as the render thread. Every call sets the display mode in the game's configuration.
 pub(crate) fn direct3d_creating() {
     if let Some(tok) = MainToken::claim() {
         enter_render_thread(&tok);

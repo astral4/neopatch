@@ -1,16 +1,16 @@
 //! Touhou 15 ~ Legacy of Lunatic Kingdom, `th15.exe` v1.00b.
 
-use super::descriptor::{GameDescriptor, ModeSource};
+use super::descriptor::GameDescriptor;
 use super::sites::{
-    FULLSCREEN_CHECKBOX_LAYOUT, anm_z_site, color_choice_site, forced_dialog_site, hidden_dialog_site,
-    joy_get_pos_ex_sites, stream_fade_init_site,
+    anm_z_site, color_choice_site, joy_get_pos_ex_sites, skipped_dialog_jump_sites, stream_fade_init_site,
 };
+use crate::config_mode::{ConfigMode, SaveCalls};
 use crate::d3d9::DIRECT3D_CREATE9;
-use crate::dialog::CREATE_DIALOG_PARAM_A;
 use crate::game_addr::{GameAddr, ObjectField};
 use crate::hooks::patch::Site;
 use crate::pacing::{FrameCall, Frameskip, FrameskipRead, ObjectStateLayout, ReplayLayout, ScreenshotKey, SkipKey};
 use crate::window::CREATE_WINDOW_EX_A;
+use neopatch_policy::mode_byte::ModeEncoding;
 use neopatch_policy::x86::patch::{ImportCall, PatchSite, Register};
 
 pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
@@ -20,7 +20,7 @@ pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
     sites,
     frame: FrameCall::registers(0x0047_1ab7, 0x0047_2790),
     replay: Some(ReplayLayout::Objects(REPLAY_STATE)),
-    mode: ModeSource::Dialog(FULLSCREEN_CHECKBOX_LAYOUT),
+    mode: CONFIG_MODE,
     frameskip: Frameskip {
         setting: 0x004e_79c4,
         test: FrameskipRead::new(0x0047_28a6, Register::Ecx),
@@ -28,6 +28,13 @@ pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
         screenshot_key: Some(ScreenshotKey::new(unsafe { GameAddr::new(0x004e_6d1c) })),
         captures: None,
     },
+};
+
+const CONFIG_MODE: ConfigMode = ConfigMode {
+    encoding: ModeEncoding::ModeAndSize,
+    byte: unsafe { GameAddr::new(0x004e_79c3) },
+    unchosen_color: None,
+    saves: SaveCalls::new::<4>(&[0x0047_1d7f], 0x0040_2ff0),
 };
 
 const REPLAY_STATE: ObjectStateLayout = ObjectStateLayout {
@@ -41,7 +48,7 @@ const REPLAY_STATE: ObjectStateLayout = ObjectStateLayout {
 };
 
 fn sites() -> Vec<Site> {
-    [core_sites(), dialog_sites(), input_sites()].concat()
+    [core_sites(), skipped_dialog_jump_sites(0x0047_15f2), input_sites()].concat()
 }
 
 const D3D_CREATE: ImportCall = ImportCall::Slot(0x004b_e2b0);
@@ -59,14 +66,6 @@ fn core_sites() -> Vec<Site> {
         color_choice_site(0x0047_1b28, &[0x0f, 0x95, 0xc0]), // device reset
         anm_z_site!(0x0047_fed0, 0x454),
         stream_fade_init_site(0x0048_bc09),
-    ]
-}
-
-fn dialog_sites() -> Vec<Site> {
-    sites![
-        forced_dialog_site(0x0047_15f2),
-        hidden_dialog_site(0x0047_1620),
-        CREATE_DIALOG_PARAM_A.call_site(0x0047_1619, ImportCall::Slot(0x004b_e230)),
     ]
 }
 

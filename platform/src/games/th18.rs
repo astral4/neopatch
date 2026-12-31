@@ -1,16 +1,17 @@
 //! Touhou 18 ~ Unconnected Marketeers, `th18.exe` v1.00a.
 
-use super::descriptor::{GameDescriptor, ModeSource};
+use super::descriptor::GameDescriptor;
 use super::sites::{
-    TEN_RADIO_LAYOUT, anm_z_site, color_choice_site, forced_dialog_site, hidden_dialog_site, joy_get_pos_ex_sites,
-    stream_a8_fade_init_site, topmost_skip_site,
+    anm_z_site, color_choice_site, joy_get_pos_ex_sites, skipped_dialog_call_site, stream_a8_fade_init_site,
+    topmost_skip_site,
 };
+use crate::config_mode::{ConfigMode, SaveCalls};
 use crate::d3d9::DIRECT3D_CREATE9;
-use crate::dialog::CREATE_DIALOG_PARAM_A;
 use crate::game_addr::{GameAddr, ObjectField};
 use crate::hooks::patch::Site;
 use crate::pacing::{FrameCall, Frameskip, FrameskipRead, ObjectStateLayout, ReplayLayout, ScreenshotKey, SkipKey};
 use crate::window::CREATE_WINDOW_EX_A;
+use neopatch_policy::mode_byte::ModeEncoding;
 use neopatch_policy::x86::patch::{ImportCall, PatchSite, Register};
 
 pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
@@ -20,7 +21,7 @@ pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
     sites,
     frame: FrameCall::registers(0x0047_1c5a, 0x0047_2dd0),
     replay: Some(ReplayLayout::Objects(REPLAY_STATE)),
-    mode: ModeSource::Dialog(TEN_RADIO_LAYOUT),
+    mode: CONFIG_MODE,
     frameskip: Frameskip {
         setting: 0x004c_d00c,
         test: FrameskipRead::new(0x0047_2ece, Register::Eax),
@@ -28,6 +29,13 @@ pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
         screenshot_key: Some(ScreenshotKey::new(unsafe { GameAddr::new(0x004c_a21c) })),
         captures: None,
     },
+};
+
+const CONFIG_MODE: ConfigMode = ConfigMode {
+    encoding: ModeEncoding::ModeAndSize,
+    byte: unsafe { GameAddr::new(0x004c_d00b) },
+    unchosen_color: None,
+    saves: SaveCalls::new::<4>(&[0x0045_61fc, 0x0047_2131], 0x0040_22a0),
 };
 
 const REPLAY_STATE: ObjectStateLayout = ObjectStateLayout {
@@ -41,7 +49,7 @@ const REPLAY_STATE: ObjectStateLayout = ObjectStateLayout {
 };
 
 fn sites() -> Vec<Site> {
-    [core_sites(), mode_sites(), dialog_sites(), input_sites()].concat()
+    [core_sites(), mode_sites(), input_sites()].concat()
 }
 
 const CREATE_WINDOW: ImportCall = ImportCall::Slot(0x004a_d230);
@@ -61,6 +69,7 @@ fn core_sites() -> Vec<Site> {
         PatchSite::nop(0x0046_1dd3, &[0x75, 0x3a], "replay speed control skip"),
         color_choice_site(0x0047_3ef3, &[0x0f, 0x95, 0xc0]), // device init
         color_choice_site(0x0047_1cc3, &[0x0f, 0x95, 0xc0]), // device reset
+        skipped_dialog_call_site(0x0047_174d, 0x0047_4850),
         anm_z_site!(0x0048_00b2, 0x44c),
         stream_a8_fade_init_site(0x0048_a6bd),
     ]
@@ -73,14 +82,6 @@ fn mode_sites() -> Vec<Site> {
     ]
 }
 
-fn dialog_sites() -> Vec<Site> {
-    sites![
-        forced_dialog_site(0x0047_4892),
-        hidden_dialog_site(0x0047_4a43),
-        CREATE_DIALOG_PARAM_A.call_site(0x0047_48d7, ImportCall::Slot(0x004a_d240)),
-    ]
-}
-
 fn input_sites() -> Vec<Site> {
-    joy_get_pos_ex_sites(0x004a_d278, &[0x0047_1664], &[0x0047_4ab2])
+    joy_get_pos_ex_sites(0x004a_d278, &[0x0047_1664], &[])
 }
