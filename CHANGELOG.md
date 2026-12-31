@@ -18,6 +18,7 @@ All notable changes to neopatch will be documented in this file.
 - Starting Touhou 7 through Touhou 12 while the game is already running no longer erases its configuration.
 - With `[window] frame = Frameless`, the window now keeps its size when it is dragged to a monitor with a different display scale on Windows 11 version 24H2 or later.
 - If resizing the picture to a window size fails once, that size is now tried again the next time the window has it, such as after being minimized and restored.
+- If something maximizes the window while Alt+Enter switches it from `Borderless` to `Windowed`, it no longer switches back to `Borderless` the next time the system resizes it.
 - Touhou 13 no longer waits for a click in its startup dialog on every launch when started through [thcrap](https://github.com/thpatch/thcrap).
 
 ## [0.13.0] - 2026-12-27

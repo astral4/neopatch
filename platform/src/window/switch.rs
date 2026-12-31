@@ -42,11 +42,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsIconic,
     IsWindow, IsWindowUnicode, IsWindowVisible, IsZoomed, MINMAXINFO, MSG, MsgWaitForMultipleObjects, PM_NOREMOVE,
     PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage, QS_KEY, RegisterWindowMessageW, SC_KEYMENU, SIZE_MAXIMIZED,
-    SW_HIDE, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SendMessageW, SetCursor, SetWindowLongA, SetWindowLongW, SetWindowPlacement, SetWindowPos, WINDOWPLACEMENT,
-    WM_ACTIVATE, WM_DPICHANGED, WM_EXITSIZEMOVE, WM_GETDPISCALEDSIZE, WM_GETMINMAXINFO, WM_KEYFIRST, WM_KEYLAST,
-    WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCHITTEST, WM_QUIT, WM_SETCURSOR, WM_SIZE, WM_SYSCOMMAND, WM_SYSKEYDOWN,
-    WS_EX_APPWINDOW, WS_MAXIMIZE, WS_MINIMIZE, WS_VISIBLE, WindowFromPoint,
+    SIZE_RESTORED, SW_HIDE, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SendMessageW, SetCursor, SetWindowLongA, SetWindowLongW, SetWindowPlacement, SetWindowPos,
+    WINDOWPLACEMENT, WM_ACTIVATE, WM_DPICHANGED, WM_EXITSIZEMOVE, WM_GETDPISCALEDSIZE, WM_GETMINMAXINFO, WM_KEYFIRST,
+    WM_KEYLAST, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCHITTEST, WM_QUIT, WM_SETCURSOR, WM_SIZE, WM_SYSCOMMAND,
+    WM_SYSKEYDOWN, WS_EX_APPWINDOW, WS_MAXIMIZE, WS_MINIMIZE, WS_VISIBLE, WindowFromPoint,
 };
 
 type WndProc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
@@ -56,7 +56,9 @@ type WndProc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
 enum Shape {
     /// The window described by `[window]`. `sized_dpi` is the DPI that its outer rectangle is sized for.
     /// The frame may be drawn at another DPI if a DPI change was ignored (e.g. while the window was minimized).
-    Window { sized_dpi: Dpi },
+    /// `stays_maximized` indicates whether the window was maximized during its switch to this shape and has not been restored since.
+    /// Such a window is not switched for being maximized. Otherwise, the chord couldn't take it out of the borderless shape.
+    Window { sized_dpi: Dpi, stays_maximized: bool },
     /// The popup covering a monitor, with the way back to the window shape.
     /// `over` is the monitor rectangle that the popup was last asked to cover (see [`follow_monitor`]).
     Borderless { back: Back, over: Rect },
@@ -120,7 +122,7 @@ mod state {
     pub(super) struct Hooked {
         hwnd: HWND,
         pub(super) previous: Previous,
-        /// `None` within a [`change`]. The hook ignores further chords, maximizes, and DPI changes in the meantime.
+        /// `None` within a [`change`]. The hook ignores further chords and DPI changes in the meantime.
         pub(super) shape: Option<Shape>,
     }
 
@@ -224,6 +226,7 @@ pub(crate) fn install(hwnd: HWND, planned: PlannedShape) {
         // that the window overlaps most. The frame's DPI differs if these monitors have different scales.
         PlannedShape::Window { sized_dpi, .. } => Shape::Window {
             sized_dpi: fit_frame(hwnd, sized_dpi, window_dpi(hwnd), None),
+            stays_maximized: false,
         },
         PlannedShape::Popup { rect, window, sized_dpi } => Shape::Borderless {
             back: Back { place: Place::Rect(window), sized_dpi },
@@ -403,13 +406,14 @@ unsafe fn handle(hooked: state::Hooked, hwnd: HWND, msg: u32, wparam: WPARAM, lp
             Route::SkipGame
         }
         // This message makes th11–th20 change their display mode, restyle their window, and save the new mode in their configuration file.
-        (WM_SIZE, shape) if wparam == SIZE_MAXIMIZED as usize => {
-            // A window that is maximized within a change (e.g. as it is shown again) stays in its new shape.
-            // Otherwise, the chord wouldn't be able to take it out of the borderless shape.
-            if shape.is_some() {
-                post_request(hwnd, SWITCH_IF_MAXIMIZED);
-            }
+        // The system also sends it when it resizes a window that is already maximized (e.g. because the taskbar changed).
+        (WM_SIZE, _) if wparam == SIZE_MAXIMIZED as usize => {
+            post_request(hwnd, SWITCH_IF_MAXIMIZED);
             Route::SkipGame
+        }
+        (WM_SIZE, Some(Shape::Window { sized_dpi, stays_maximized: true })) if wparam == SIZE_RESTORED as usize => {
+            state::change(|_, shape| *shape = Shape::Window { sized_dpi, stays_maximized: false });
+            Route::PassOn
         }
         // A window may be maximized by another program while it is being moved or resized.
         (WM_EXITSIZEMOVE, _) => {
@@ -423,7 +427,7 @@ unsafe fn handle(hooked: state::Hooked, hwnd: HWND, msg: u32, wparam: WPARAM, lp
             Route::Answer(unsafe { min_size(hooked.previous, hwnd, wparam, lparam) })
         }
 
-        (WM_GETDPISCALEDSIZE, Some(Shape::Window { sized_dpi })) => {
+        (WM_GETDPISCALEDSIZE, Some(Shape::Window { sized_dpi, .. })) => {
             unsafe { scaled_size(hwnd, sized_dpi, wparam, lparam) }.map_or(Route::PassOn, Route::Answer)
         }
         (WM_DPICHANGED, _) => {
@@ -453,11 +457,14 @@ unsafe fn handle(hooked: state::Hooked, hwnd: HWND, msg: u32, wparam: WPARAM, lp
     }
 }
 
-/// Switches the window to the borderless shape if it has the window shape and is still maximized.
+/// Switches the window to the borderless shape if it has the window shape, is still maximized, and is not meant to stay that way.
 /// If the window is being moved or resized, then nothing is done and `WM_EXITSIZEMOVE` requests this again.
 fn switch_if_maximized() {
     state::change(|hwnd, shape| {
-        if matches!(shape, Shape::Window { .. }) && unsafe { IsZoomed(hwnd) } != 0 && !moving_or_sizing() {
+        if matches!(shape, Shape::Window { stays_maximized: false, .. })
+            && unsafe { IsZoomed(hwnd) } != 0
+            && !moving_or_sizing()
+        {
             switch_shape(hwnd, shape, "maximize");
         }
     });
@@ -558,7 +565,7 @@ unsafe fn scaled_size(hwnd: HWND, sized_dpi: Dpi, wparam: WPARAM, lparam: LPARAM
 fn dpi_changed(dpi: Option<Dpi>, suggested: Option<Rect>) {
     // This is done within `state::change` because resizing the window may cause another `WM_DPICHANGED`, which must be ignored.
     state::change(|hwnd, shape| {
-        if let Shape::Window { sized_dpi } = shape {
+        if let Shape::Window { sized_dpi, .. } = shape {
             *sized_dpi = fit_frame(hwnd, *sized_dpi, dpi, suggested);
         }
     });
@@ -640,7 +647,7 @@ fn switch_shape(hwnd: HWND, shape: &mut Shape, path: &'static str) {
     let began = now();
     *shape = match *shape {
         Shape::Exclusive => return,
-        Shape::Window { sized_dpi } => {
+        Shape::Window { sized_dpi, .. } => {
             let Some(borderless) = to_borderless(hwnd, sized_dpi) else {
                 warn!(kind = "window_switch_failed", to = "borderless", path);
                 return;
@@ -692,6 +699,7 @@ fn to_window(hwnd: HWND, back: Back) -> Shape {
     reshape(hwnd, Styles::of(session().config.window.frame), &place);
     Shape::Window {
         sized_dpi: fit_frame(hwnd, back.sized_dpi, window_dpi(hwnd), None),
+        stays_maximized: unsafe { IsZoomed(hwnd) } != 0,
     }
 }
 
@@ -803,6 +811,7 @@ mod tests {
     };
     use windows_sys::w;
 
+    const WINDOW_SHAPE: Shape = Shape::Window { sized_dpi: DPI, stays_maximized: false };
     /// The borderless shape for tests that use neither its way back nor its monitor.
     const BORDERLESS_SHAPE: Shape = Shape::Borderless {
         back: Back {
@@ -933,7 +942,7 @@ mod tests {
     /// The DPI that the window shape is sized for. Returns `None` if the window has another shape.
     fn sized_dpi() -> Option<Dpi> {
         match state::get().expect("a window is hooked").shape {
-            Some(Shape::Window { sized_dpi }) => Some(sized_dpi),
+            Some(Shape::Window { sized_dpi, .. }) => Some(sized_dpi),
             _ => None,
         }
     }
@@ -1128,7 +1137,7 @@ mod tests {
     fn messages_in_every_shape() {
         settle_defaults();
         for (shape, borders_passed, on_activate) in [
-            (Shape::Window { sized_dpi: DPI }, 0, Some(ASK_FOR_CURSOR)),
+            (WINDOW_SHAPE, 0, Some(ASK_FOR_CURSOR)),
             (BORDERLESS_SHAPE, 1, Some(ASK_FOR_CURSOR)),
             // th06 hides the cursor in fullscreen mode by handling `WM_SETCURSOR`.
             (Shape::Exclusive, 1, None),
@@ -1154,7 +1163,7 @@ mod tests {
             check(WM_SIZE, SIZE_RESTORED as usize, 0, 1, None);
             check(WM_SIZE, SIZE_MAXIMIZED as usize, 0, 0, Some(SWITCH_IF_MAXIMIZED));
             check(WM_EXITSIZEMOVE, 0, 0, 1, Some(SWITCH_IF_MAXIMIZED));
-            state::change(|_, _| check(WM_SIZE, SIZE_MAXIMIZED as usize, 0, 0, None));
+            state::change(|_, _| check(WM_SIZE, SIZE_MAXIMIZED as usize, 0, 0, Some(SWITCH_IF_MAXIMIZED)));
             for request in [SWITCH_IF_MAXIMIZED, ASK_FOR_CURSOR, 2] {
                 check(own(), request, 0, 0, None);
             }
@@ -1184,9 +1193,9 @@ mod tests {
 
         assert!(!changeable(), "no window is hooked");
 
-        hook_without_window(Shape::Window { sized_dpi: DPI });
+        hook_without_window(WINDOW_SHAPE);
         state::change(|_, current| {
-            assert!(matches!(current, Shape::Window { sized_dpi: DPI }));
+            assert!(matches!(current, Shape::Window { sized_dpi: DPI, .. }));
             assert_eq!(shape(), "changing");
             assert!(!changeable(), "changes cannot be nested");
             assert_eq!(shape(), "changing");
@@ -1290,6 +1299,18 @@ mod tests {
             ("window", 1),
             "Alt+Enter leaves the borderless shape"
         );
+
+        // The system resizes a maximized window when the space for it changes (e.g. due to the taskbar).
+        let maximized = rect_of(hwnd);
+        move_to(hwnd, Rect { h: maximized.h - 40, ..maximized });
+        assert_eq!((shape(), unsafe { IsZoomed(hwnd) }), ("window", 1));
+
+        unsafe { ShowWindow(hwnd, SW_RESTORE) };
+        pump();
+        assert_eq!((shape(), unsafe { IsZoomed(hwnd) }), ("window", 0));
+        unsafe { ShowWindow(hwnd, SW_MAXIMIZE) };
+        pump();
+        assert_eq!(shape(), "borderless");
         unsafe { DestroyWindow(hwnd) };
     }
 
@@ -1477,7 +1498,7 @@ mod tests {
         bring_to_front(other);
         assert_eq!(ask(), (arrow, 1));
         bring_to_front(hwnd);
-        for shape in [Shape::Window { sized_dpi: DPI }, Shape::Exclusive] {
+        for shape in [WINDOW_SHAPE, Shape::Exclusive] {
             set_shape(shape);
             assert_eq!(ask(), (arrow, 1), "{}", shape.label());
         }
@@ -1594,7 +1615,7 @@ mod tests {
             assert_ignored(shape.label());
         }
         state::change(|_, _| assert_ignored("changing"));
-        set_shape(Shape::Window { sized_dpi: DPI });
+        set_shape(WINDOW_SHAPE);
 
         unsafe { ShowWindow(hwnd, SW_MINIMIZE) };
         pump();
