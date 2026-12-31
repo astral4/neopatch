@@ -1163,6 +1163,29 @@ fn refused_client_size() {
     game.resize(TALLER_CLIENT);
     present(&dev).unwrap();
     assert_eq!(swap_chain(&dev), TALLER_CLIENT);
+
+    game.resize(LARGER_FB);
+    RESETS.refuse_next(1);
+    present(&dev).unwrap();
+    assert_eq!(swap_chain(&dev), TALLER_CLIENT);
+
+    game.resize(TALLER_CLIENT);
+    present(&dev).unwrap();
+    game.resize(LARGER_FB);
+    present(&dev).unwrap();
+    assert_eq!(swap_chain(&dev), LARGER_FB);
+
+    game.resize(TALLER_CLIENT);
+    RESETS.refuse_next(1);
+    present(&dev).unwrap();
+    assert_eq!(swap_chain(&dev), LARGER_FB);
+
+    // A minimized window has no client area either.
+    game.resize(Size { w: 0, h: 0 });
+    present(&dev).unwrap();
+    game.resize(TALLER_CLIENT);
+    present(&dev).unwrap();
+    assert_eq!(swap_chain(&dev), TALLER_CLIENT);
 }
 
 #[test]

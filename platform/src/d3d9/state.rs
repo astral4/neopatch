@@ -330,8 +330,9 @@ pub(super) struct LastPresent {
 /// Tracks how a device's swap chain follows its window's client area.
 #[derive(Default)]
 pub(super) struct Follow {
-    /// The last size requested from Direct3D 9 since the game's last reset.
-    pub(super) asked: Option<NonEmptySize>,
+    /// The size of the window's client area at the last shown present since the game's last reset. `None` if the window had none.
+    /// The swap chain only follows a change of this, so a size that is refused is not requested again for every present.
+    pub(super) seen: Option<NonEmptySize>,
     /// Durations of resets and resizes that have not been logged yet.
     pub(super) resets: Tally,
 }

@@ -28,7 +28,7 @@ use crate::window::switch::follow_monitor;
 use crate::{Hex, log_once};
 use neopatch_policy::display::{NonEmptySize, Presentation};
 use std::ffi::c_void;
-use std::mem::take;
+use std::mem::{replace, take};
 use std::num::NonZero;
 use std::ptr::null;
 use std::sync::atomic::Ordering;
@@ -214,14 +214,14 @@ pub(in crate::d3d9) fn last_sender() -> *mut c_void {
 
 impl DeviceState {
     /// The rung of a windowed or borderless device and the size that its swap chain is now due to be resized to.
-    /// This is the size of the window's client area. Returns `None` if the swap chain has it already or cannot have it.
+    /// This is the size of the window's client area. Returns `None` if it has not changed since the last call
+    /// or if the swap chain has it already or cannot have it.
     fn due_follow(&mut self) -> Option<(Rung, NonEmptySize)> {
         let rung = self.rung().filter(|rung| rung.follows_window())?;
         let p = &self.settled.presentation;
-        let follow = self
-            .window
-            .client_size()
-            .filter(|&client| client != p.swap_chain && Some(client) != self.follow.asked);
+        let client = self.window.client_size();
+        let changed = replace(&mut self.follow.seen, client) != client;
+        let follow = client.filter(|&client| changed && client != p.swap_chain);
         if follow.is_none() && self.follow.resets.count() > 0 {
             let resets = take(&mut self.follow.resets);
             info!(
@@ -342,9 +342,7 @@ unsafe fn follow_through_d3d9(
         })
     };
     if accepted.is_some() {
-        let mut st = state.borrow_mut(tok);
-        st.follow.resets.add(now() - began);
-        st.follow.asked = Some(client);
+        state.borrow_mut(tok).follow.resets.add(now() - began);
     }
 }
 

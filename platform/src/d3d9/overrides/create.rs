@@ -492,7 +492,7 @@ pub(in crate::d3d9) unsafe extern "system" fn device_reset(
         st.adopt(dev, settled, fitted);
         st.requested = planned.requested;
         st.window = planned.window;
-        st.follow.asked = None;
+        st.follow.seen = None;
         st.presents.new_run();
     }
     log_settled("device_reset", None, attempt.rung, &settled);
