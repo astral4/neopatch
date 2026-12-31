@@ -27,24 +27,27 @@ struct Bench {
 }
 
 impl Bench {
-    /// A bench that draws a [`PICTURE`]-sized picture holding `pixels`.
-    fn new(pixels: &[u32]) -> Self {
+    fn new() -> Self {
         let size = NonEmptySize::new(Size { w: 640, h: 480 }).unwrap();
         let window: DropGuard<_, fn(_)> = DropGuard::new(game_window(size.get()), |hwnd| unsafe {
             DestroyWindow(hwnd);
         });
         let system = System::find(&direct3d(), 0).expect("the system has what a presenter takes");
         let gpu = Gpu::new(&system).unwrap();
-        let picture = Picture::own(gpu.device(), PICTURE, pixels).unwrap();
-        let scaler = Scaler::new(gpu, HWND(*window), size, picture).unwrap();
+        let scaler = Scaler::new(gpu, HWND(*window), size).unwrap();
         Self { scaler, _window: window }
     }
 
-    /// Resizes the swap chain to `p`'s and draws the picture according to `p`. Returns the back buffer's pixels.
-    fn draw(&mut self, p: &Presentation) -> Vec<u32> {
+    /// A [`PICTURE`]-sized picture that holds `pixels`.
+    fn picture(&self, pixels: &[u32]) -> Picture {
+        Picture::own(self.scaler.gpu().device(), PICTURE, pixels).unwrap()
+    }
+
+    /// Resizes the swap chain to `p`'s and draws `picture` according to `p`. Returns the back buffer's pixels.
+    fn draw(&mut self, picture: &Picture, p: &Presentation) -> Vec<u32> {
         self.scaler.resize(p.swap_chain).unwrap();
         assert_eq!(self.scaler.size(), p.swap_chain);
-        self.scaler.draw(p);
+        self.scaler.draw(picture, p);
         self.scaler.read_back()
     }
 }
@@ -52,8 +55,9 @@ impl Bench {
 #[test]
 fn scaler_drawing_and_present() {
     let source = pattern(PICTURE);
-    let mut bench = Bench::new(&source);
-    check_picture(&source, |p| bench.draw(p));
+    let mut bench = Bench::new();
+    let picture = bench.picture(&source);
+    check_picture(&source, |p| bench.draw(&picture, p));
 
     let scaler = &bench.scaler;
     scaler.mark_read();
@@ -64,8 +68,9 @@ fn scaler_drawing_and_present() {
 
 #[test]
 fn scaler_line_brightness() {
-    let mut bench = Bench::new(&lines(PICTURE));
-    check_lines(|p| bench.draw(p));
+    let mut bench = Bench::new();
+    let picture = bench.picture(&lines(PICTURE));
+    check_lines(|p| bench.draw(&picture, p));
 }
 
 #[test]

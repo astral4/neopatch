@@ -33,21 +33,19 @@ mod scaler;
 
 pub(super) use dummy_window::DummyWindow;
 
+use bridge::Bridge;
+use scaler::{Gpu, Scaler, System};
+
 use super::failure::Failure;
 use super::state::{EndedPresent, ShownFrame};
 use crate::clock::now;
 use crate::d3d9::device_window::DeviceWindow;
 use crate::system::wine_version;
-use bridge::{Picture, Target9};
 use neopatch_policy::display::{NonEmptySize, Presentation, Size};
-use scaler::{Gpu, Scaler, System};
 use tracing::info;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct3D9::{D3DFORMAT, IDirect3D9Ex, IDirect3DDevice9Ex, IDirect3DSurface9};
 use windows::Win32::Graphics::Direct3D11::D3D11_TEXTURE2D_DESC;
-
-#[cfg(test)]
-use crate::d3d9::test_support::pattern;
 
 /// The `kind` of the warning for a presenter that could not be created or kept.
 pub(super) const PRESENTER_FAILED: &str = "presenter_failed";
@@ -101,11 +99,11 @@ fn window_for(window: DeviceWindow) -> Result<HWND, Failure> {
 }
 
 /// A device's presenter.
-// Fields are dropped in declaration order. Everything on the Direct3D 11 side is dropped first,
-// which frees the window for the Direct3D 9 side before everything on the Direct3D 9 side is dropped.
+// Fields are dropped in declaration order. The swap chain is dropped first, which frees the window for the Direct3D 9 side
+// before anything on that side is dropped.
 pub(super) struct Presenter {
     scaler: Scaler,
-    target: Target9,
+    bridge: Bridge,
     /// The window that the swap chain is on.
     hwnd: HWND,
     turn: Turn,
@@ -144,11 +142,11 @@ impl Presenter {
         format: D3DFORMAT,
     ) -> Result<Self, Failure> {
         let gpu = Gpu::new(&prospect.system)?;
-        let (target, picture) = link(dev, &gpu, fb, format)?;
+        let bridge = Bridge::new(dev, &gpu, fb, format)?;
         let mut opened = D3D11_TEXTURE2D_DESC::default();
-        unsafe { picture.texture().GetDesc(&raw mut opened) };
+        unsafe { bridge.picture.texture().GetDesc(&raw mut opened) };
         let feature_level = unsafe { gpu.device().GetFeatureLevel() };
-        let scaler = Scaler::new(gpu, prospect.hwnd, size, picture)?;
+        let scaler = Scaler::new(gpu, prospect.hwnd, size)?;
         info!(
             kind = "presenter",
             swap_chain = %size,
@@ -160,7 +158,7 @@ impl Presenter {
         );
         Ok(Self {
             scaler,
-            target,
+            bridge,
             hwnd: prospect.hwnd,
             turn: Turn::Free,
         })
@@ -202,7 +200,7 @@ impl Presenter {
             self.turn = Turn::Free;
         }
         let waited = now() - began;
-        Failure::at("copy", self.target.copy(dev, rt))?;
+        Failure::at("copy", self.bridge.target.copy(dev, rt))?;
         self.turn = Turn::Flight(frame(waited));
         Ok(())
     }
@@ -217,16 +215,16 @@ impl Presenter {
             return Ok(Landed::Nothing);
         };
         let done = if wait {
-            self.target.wait().map(|()| true)
+            self.bridge.target.wait().map(|()| true)
         } else {
-            self.target.done()
+            self.bridge.target.done()
         };
         if matches!(done, Ok(false)) {
             return Ok(Landed::NotYet);
         }
         self.turn = Turn::Free;
         Failure::at("wait_9", done)?;
-        self.scaler.draw(presentation);
+        self.scaler.draw(&self.bridge.picture, presentation);
         self.scaler.mark_read();
         self.turn = Turn::Read;
         let began = now();
@@ -257,33 +255,13 @@ impl Presenter {
 
     /// Recreates the bridge if a reset by the game changed the framebuffer's size (`fb`) or the shared format (`format`).
     pub(super) fn relink(&mut self, dev: &IDirect3DDevice9Ex, fb: Size, format: D3DFORMAT) -> Result<(), Failure> {
-        if self.target.matches(fb, format) {
+        if self.bridge.target.matches(fb, format) {
             return Ok(());
         }
-        let (target, picture) = link(dev, self.scaler.gpu(), fb, format)?;
-        // As when dropping the presenter, Direct3D 11's view of the old texture is destroyed before Direct3D 9's texture.
-        self.scaler.replace_picture(picture);
-        self.target = target;
+        self.bridge = Bridge::new(dev, self.scaler.gpu(), fb, format)?;
         info!(kind = "presenter_relinked", shared = %fb, shared_format = format.0);
         Ok(())
     }
-}
-
-/// Creates the bridge between `dev` and `gpu`'s device for a framebuffer of `fb`.
-/// Direct3D 9 shares a texture in `format`, and Direct3D 11 opens it.
-fn link(dev: &IDirect3DDevice9Ex, gpu: &Gpu, fb: Size, format: D3DFORMAT) -> Result<(Target9, Picture), Failure> {
-    let (target, shared) = Target9::create(dev, fb, format)?;
-    let Some(shared) = shared else {
-        #[cfg(test)]
-        if test_level::at_least(test_level::UNLINKED) {
-            return Ok((target, Picture::own(gpu.device(), fb, &pattern(fb))?));
-        }
-        // Direct3D 9 created the texture but did not share it. This happens under Wine.
-        return Err(Failure::without_call("shared_handle"));
-    };
-    // If this fails, then Direct3D 11's end is already destroyed when `target` is dropped.
-    let picture = gpu.open(shared)?;
-    Ok((target, picture))
 }
 
 /// How far tests take a presenter under Wine, whose Direct3D 9 cannot share surfaces. A test sets the level before it creates a device.

@@ -1,5 +1,5 @@
 //! The bridge that carries frames from Direct3D 9 to Direct3D 11. This is a framebuffer-sized render-target texture
-//! that Direct3D 9Ex creates with a shared handle and Direct3D 11 opens. See [`Target9`] and [`Picture`].
+//! that Direct3D 9Ex creates with a shared handle and Direct3D 11 opens. See [`Bridge`].
 //!
 //! Direct3D 9Ex shares surfaces without a lock and leaves synchronization to the application.
 //! So, we wait for each device on the CPU with an event query, which is done once everything issued before it is done.
@@ -14,10 +14,12 @@
 //! instead of showing an unfinished frame. A lost or removed device answers with an error, which ends the wait and the presenter.
 
 use super::query::{QueryPoll, query_done};
+use super::scaler::Gpu;
 use crate::clock::now;
 use crate::d3d9::failure::Failure;
 use neopatch_policy::display::Size;
 use std::hint::spin_loop;
+use std::mem::DropGuard;
 use std::ptr::{null, null_mut};
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Graphics::Direct3D9::{
@@ -37,9 +39,43 @@ use windows::core::{HRESULT, Interface as _, Result as WinResult};
 #[cfg(test)]
 use super::test_hooks::answer_of_direct3d_9;
 #[cfg(test)]
+use super::test_level;
+#[cfg(test)]
+use crate::d3d9::test_support::pattern;
+#[cfg(test)]
 use windows::Win32::Graphics::Direct3D11::D3D11_SUBRESOURCE_DATA;
 
-/// The Direct3D 9 end of the bridge.
+/// A texture that Direct3D 9 copies frames into and Direct3D 11 reads frames from.
+// Fields are dropped in declaration order. Direct3D 11's end must be destroyed before Direct3D 9's is released,
+// and Direct3D 11 only destroys what was released once it flushes.
+pub(super) struct Bridge {
+    pub(super) picture: Picture,
+    /// Flushed when dropped.
+    _context: DropGuard<ID3D11DeviceContext, fn(ID3D11DeviceContext)>,
+    pub(super) target: Target9,
+}
+
+impl Bridge {
+    /// Creates a bridge between `dev` and `gpu`'s device for a framebuffer of `fb`.
+    /// Direct3D 9 shares a texture in `format`, and Direct3D 11 opens it.
+    pub(super) fn new(dev: &IDirect3DDevice9Ex, gpu: &Gpu, fb: Size, format: D3DFORMAT) -> Result<Self, Failure> {
+        let (target, shared) = Target9::create(dev, fb, format)?;
+        // If this fails below, then variables are dropped in reverse order, which is the same order as for the fields.
+        let context: DropGuard<_, fn(ID3D11DeviceContext)> = DropGuard::new(gpu.context().clone(), |context| unsafe {
+            context.Flush();
+        });
+        let picture = match shared {
+            Some(shared) => Picture::open(gpu.device(), shared)?,
+            #[cfg(test)]
+            None if test_level::at_least(test_level::UNLINKED) => Picture::own(gpu.device(), fb, &pattern(fb))?,
+            // Direct3D 9 created the texture but did not share it. This happens under Wine.
+            None => return Err(Failure::without_call("shared_handle")),
+        };
+        Ok(Self { picture, _context: context, target })
+    }
+}
+
+/// The Direct3D 9 end of a bridge.
 pub(super) struct Target9 {
     /// The texture's only level. Frames are copied into this.
     surface: IDirect3DSurface9,
@@ -160,7 +196,7 @@ fn sampled(w: u32, h: u32, format: DXGI_FORMAT) -> D3D11_TEXTURE2D_DESC {
 /// A view for sampling a texture.
 type View = [Option<ID3D11ShaderResourceView>; 1];
 
-/// The Direct3D 11 end of the bridge.
+/// The Direct3D 11 end of a bridge.
 ///
 /// The shared texture can only be sampled as stored, since a view of a texture created in a fully typed format
 /// must use that format (see Direct3D 11.3 Functional Specification, 5.1.6).
@@ -178,7 +214,7 @@ pub(super) struct Picture {
 
 impl Picture {
     /// Opens the texture that Direct3D 9 shares as `shared`.
-    pub(super) fn open(device: &ID3D11Device, shared: HANDLE) -> Result<Self, Failure> {
+    fn open(device: &ID3D11Device, shared: HANDLE) -> Result<Self, Failure> {
         let texture = Failure::of("open_shared", |texture| unsafe {
             device.OpenSharedResource(shared, texture)
         })?;

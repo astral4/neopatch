@@ -16,7 +16,7 @@ use neopatch_policy::display::{NonEmptySize, Presentation, Sampling};
 use std::ffi::c_void;
 use std::hint::spin_loop;
 use std::ptr::null_mut;
-use windows::Win32::Foundation::{HANDLE, HMODULE, HWND};
+use windows::Win32::Foundation::{HMODULE, HWND};
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1,
     D3D_FEATURE_LEVEL_11_0, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
@@ -264,10 +264,8 @@ impl Gpu {
         &self.device
     }
 
-    /// Opens the texture that Direct3D 9 shares as `shared`.
-    /// If this fails, then Direct3D 11 no longer holds the texture, so Direct3D 9's end can be released.
-    pub(super) fn open(&self, shared: HANDLE) -> Result<Picture, Failure> {
-        Picture::open(&self.device, shared).inspect_err(|_| unsafe { self.context.Flush() })
+    pub(super) const fn context(&self) -> &ID3D11DeviceContext {
+        &self.context
     }
 }
 
@@ -280,27 +278,24 @@ impl Drop for Gpu {
     }
 }
 
-/// The Direct3D 11 half of a presenter. Includes the device, the DXGI swap chain that it draws frames into, and its end of the bridge.
+/// The Direct3D 11 half of a presenter. Includes the device and the DXGI swap chain that it draws frames into.
 // `gpu` is the last field, so everything else here is destroyed when it is dropped.
 // This frees the window for whatever uses it next; a window can only have one flip-model swap chain at a time.
 pub(super) struct Scaler {
     /// `None` during a resize and after a failed resize.
     back: Option<Back>,
     chain: IDXGISwapChain1,
-    /// Direct3D 11's end of the bridge, which holds the frame to draw.
-    picture: Picture,
     size: NonEmptySize,
-    /// The query for Direct3D 11's last read of the shared texture.
+    /// The query for Direct3D 11's last read of a picture.
     read: ID3D11Query,
     drawing: Drawing,
     gpu: Gpu,
 }
 
 impl Scaler {
-    /// Creates a flip-model swap chain of `size` on `hwnd` that can tear, and the shaders and states for scaling `picture` into it.
+    /// Creates a flip-model swap chain of `size` on `hwnd` that can tear, and the shaders and states for scaling pictures into it.
     /// DXGI is told to ignore Alt+Enter and the window's messages.
-    // `gpu` comes before `picture` so that a failure releases the picture first: parameters are dropped in reverse order.
-    pub(super) fn new(gpu: Gpu, hwnd: HWND, size: NonEmptySize, picture: Picture) -> Result<Self, Failure> {
+    pub(super) fn new(gpu: Gpu, hwnd: HWND, size: NonEmptySize) -> Result<Self, Failure> {
         let drawing = Drawing::new(&gpu.device)?;
         let event = D3D11_QUERY_DESC { Query: D3D11_QUERY_EVENT, MiscFlags: 0 };
         let read = Failure::of("event_query_11", |read| unsafe {
@@ -341,15 +336,7 @@ impl Scaler {
         // If this fails, then the swap chain is released before `gpu`, which flushes.
         let back = Failure::at("back_buffer", Back::new(&gpu.device, &chain))?;
 
-        Ok(Self {
-            back: Some(back),
-            chain,
-            picture,
-            size,
-            read,
-            drawing,
-            gpu,
-        })
+        Ok(Self { back: Some(back), chain, size, read, drawing, gpu })
     }
 
     pub(super) const fn gpu(&self) -> &Gpu {
@@ -361,15 +348,9 @@ impl Scaler {
         self.size
     }
 
-    /// Replaces the picture. The old one is destroyed before this returns.
-    pub(super) fn replace_picture(&mut self, picture: Picture) {
-        self.picture = picture;
-        unsafe { self.gpu.context.Flush() };
-    }
-
-    /// Draws the picture into the back buffer at `p`'s blit rectangle with `p`'s filter. Does nothing if there is no back buffer.
+    /// Draws `picture` into the back buffer at `p`'s blit rectangle with `p`'s filter. Does nothing if there is no back buffer.
     /// `p` must be planned for a framebuffer of the picture's size.
-    pub(super) fn draw(&mut self, p: &Presentation) {
+    pub(super) fn draw(&self, picture: &Picture, p: &Presentation) {
         const BLACK: [f32; 4] = [0., 0., 0., 1.];
 
         let (Some(back), context, drawing) = (&self.back, &self.gpu.context, &self.drawing) else {
@@ -386,9 +367,9 @@ impl Scaler {
         };
         let shader = drawing.shaders.get(p.filter);
         let (source, target, sampler) = if p.filter.blends() {
-            (self.picture.decoded(context), &back.srgb, &drawing.linear)
+            (picture.decoded(context), &back.srgb, &drawing.linear)
         } else {
-            (self.picture.stored(), &back.stored, &drawing.point)
+            (picture.stored(), &back.stored, &drawing.point)
         };
         unsafe {
             // A flip-model present unbinds the buffer, so it is bound for each frame.
