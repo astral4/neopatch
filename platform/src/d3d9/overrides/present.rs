@@ -20,16 +20,18 @@ use crate::com::{WeakSlot, Wrapper as _};
 use crate::d3d9::bindings::Rebound;
 use crate::d3d9::failure::{D3DERR_DEVICELOST, Failure};
 use crate::d3d9::presenter::{Landed, PRESENTER_FAILED};
-use crate::d3d9::state::{Chain, DeviceState, LastPresent, Output, Owned, Presents, Rung, Settled, ShownFrame};
+use crate::d3d9::state::{
+    Chain, DeviceState, EndedPresent, Interval, Output, Owned, Presents, Rung, Settled, ShownFrame,
+};
 use crate::d3d9::wrapper::{DeviceWrapper, real_device};
 use crate::pacing::present;
 use crate::thread::{MainRefCell, MainToken};
 use crate::window::switch::follow_monitor;
 use crate::{Hex, log_once};
 use neopatch_policy::display::{NonEmptySize, Presentation};
+use neopatch_policy::stats::Tally;
 use std::ffi::c_void;
 use std::mem::{replace, take};
-use std::num::NonZero;
 use std::ptr::null;
 use std::sync::atomic::Ordering;
 use tracing::{info, warn};
@@ -98,6 +100,7 @@ unsafe fn present_once(
 ) -> HRESULT {
     // This comes before the swap chain follows the client area, so both happen for the same frame.
     follow_monitor(tok);
+    state.borrow_mut(tok).presents.shown += 1;
     unsafe {
         match follow_client(tok, dev, state).and_then(|()| send_to_presenter(tok, dev, this, state)) {
             Ok(true) => return S_OK,
@@ -112,20 +115,27 @@ unsafe fn present_once(
 /// Shows the frame through Direct3D 9's own swap chain. Returns the result for the game.
 /// Returns `D3DERR_DEVICELOST` if the device is lost or its output is taken.
 unsafe fn present_d3d9(tok: &mut MainToken, dev: &IDirect3DDevice9Ex, state: &MainRefCell<DeviceState>) -> HRESULT {
-    let rung = state.borrow(tok).rung();
-    let Some(rung @ Rung::D3d9(_)) = rung else {
-        return D3DERR_DEVICELOST;
+    let frame = {
+        let mut st = state.borrow_mut(tok);
+        let Some(rung @ Rung::D3d9(_)) = st.rung() else {
+            return D3DERR_DEVICELOST;
+        };
+        ShownFrame {
+            number: st.presents.shown,
+            blit_ok: unsafe { st.blit_frame(dev) },
+            rung,
+            sent_at: None,
+        }
     };
-    let frame = unsafe { state.borrow_mut(tok).blit_frame(dev, rung) };
     let began = now();
     // The output is taken during the present, so a reset from the window's procedure is refused.
-    let raw = Output::change(tok, state, |_| unsafe {
+    let code = Output::change(tok, state, |_| unsafe {
         present_raw(dev, null(), null(), HWND::default(), null())
     })
     .unwrap_or(D3DERR_DEVICELOST);
-    let ended = now();
-    state.borrow_mut(tok).presents.end(&frame, raw, began, ended);
-    for_game(raw)
+    let present = EndedPresent { frame, code, began, ended: now() };
+    state.borrow_mut(tok).presents.end(present);
+    for_game(code)
 }
 
 /// Shows the previous frame if it is still in flight, waiting for its drawing if needed, then sends this frame to the presenter.
@@ -140,10 +150,7 @@ unsafe fn send_to_presenter(
     state: &MainRefCell<DeviceState>,
 ) -> Result<bool, Failure> {
     show_in_flight(tok, state, true)?;
-    let sent = state.borrow_mut(tok).send(dev, |presents, read_wait| {
-        presents.read_wait.add(read_wait);
-        presents.count_shown(Rung::Dxgi, true, Some(now()))
-    })?;
+    let sent = state.borrow_mut(tok).send(dev)?;
     if sent {
         // SAFETY: `this` is a live wrapper, which clears the slot when it is dropped. See `clear_sender`.
         unsafe { LAST_SENDER.set(this) };
@@ -166,16 +173,17 @@ fn show_in_flight(tok: &mut MainToken, state: &MainRefCell<DeviceState>, wait: b
     match landed {
         None | Some(Landed::Nothing) => Ok(false),
         Some(Landed::NotYet) => Ok(true),
-        Some(Landed::Shown { frame, code, began, ended }) => {
+        Some(Landed::Shown(present)) => {
             let mut st = state.borrow_mut(tok);
             if let Some(wait_began) = wait_began
-                && code.is_ok()
+                && present.code.is_ok()
+                && let Some(interval) = &mut st.presents.interval
             {
                 // This must be added before `end`, which may finish the interval.
-                st.presents.blocked.add(ended - wait_began);
+                interval.blocked.add(present.ended - wait_began);
             }
-            st.presents.end(&frame, code, began, ended);
-            Failure::at("present", code.map(|| false))
+            st.presents.end(present);
+            Failure::at("present", present.code.map(|| false))
         }
     }
 }
@@ -448,14 +456,13 @@ unsafe fn stretch(
 }
 
 impl DeviceState {
-    /// Blits the owned target into Direct3D 9's own swap chain and counts the present as shown.
+    /// Blits the owned target into Direct3D 9's own swap chain. Returns whether this succeeded.
     /// If there is no owned target (i.e. on the game's own request), then the game has already drawn into the swap chain.
-    unsafe fn blit_frame(&mut self, dev: &IDirect3DDevice9Ex, rung: Rung) -> ShownFrame {
-        let blit = match self.owned.as_mut() {
-            Some(owned) => unsafe { blit(dev, owned, &self.settled.presentation) },
-            None => Ok(()),
+    unsafe fn blit_frame(&mut self, dev: &IDirect3DDevice9Ex) -> bool {
+        let Some(owned) = self.owned.as_mut() else {
+            return true;
         };
-        let frame = self.presents.count_shown(rung, blit.is_ok(), None);
+        let blit = unsafe { blit(dev, owned, &self.settled.presentation) };
         // Each stage is only logged once per device.
         if let Err(failure) = blit
             && !self.presents.blit_warned.contains(&failure.stage)
@@ -463,23 +470,17 @@ impl DeviceState {
             self.presents.blit_warned.push(failure.stage);
             failure.log("blit_failed");
         }
-        frame
+        blit.is_ok()
     }
 }
 
 impl Presents {
-    /// Counts a shown present on `rung`. `sent_at` is the clock time when its frame was sent to the presenter, if applicable.
-    fn count_shown(&mut self, rung: Rung, blit_ok: bool, sent_at: Option<i64>) -> ShownFrame {
-        let number = NonZero::<u64>::MIN.saturating_add(self.shown);
-        self.shown = number.get();
-        ShownFrame { number, blit_ok, rung, sent_at }
-    }
-
-    /// Records a present call with the result `code` that started at `began` and ended at `ended`.
-    /// The first present of a run is logged and starts the first statistics interval, but it is not part of the interval.
-    fn end(&mut self, frame: &ShownFrame, code: HRESULT, began: i64, ended: i64) {
+    /// Records a present call. The first present of a run is logged and starts the first statistics interval,
+    /// but it is not part of the interval.
+    fn end(&mut self, present: EndedPresent) {
+        let EndedPresent { frame, code, began, ended } = present;
         self.flip_shown |= frame.rung.is_flip_model() && code.is_ok();
-        let Some(since) = self.stats_since else {
+        let Some(interval) = &mut self.interval else {
             // `blit_ok` is logged every time because `blit_failed` is only logged once and doesn't show whether the failure persists.
             info!(
                 kind = "first_present",
@@ -489,52 +490,72 @@ impl Presents {
                 managed_translations = MANAGED_TRANSLATIONS.load(Ordering::Relaxed),
                 present = frame.number,
             );
-            self.stats_since = Some(ended);
+            self.interval = Some(Interval::new(present));
             return;
         };
-        self.time.add(ended - began);
+        interval.time.add(ended - began);
+        interval.gap.add(ended - interval.last.ended);
         if let Some(sent_at) = frame.sent_at {
-            self.flight_time.add(began - sent_at);
+            interval.flight_time.add(began - sent_at);
         }
-        self.last = Some(LastPresent { frame: *frame, code, ended });
-        if stats_due(since, ended) {
-            self.write_stats();
+        interval.last = present;
+        if stats_due(interval.since, ended) {
+            interval.log();
+            *interval = Interval::new(present);
         }
     }
 
-    /// Ends the current run of presents and logs its last statistics interval.
+    /// Ends the current run of presents and logs its last statistics interval if that contains a present.
     pub(super) fn new_run(&mut self) {
-        self.write_stats();
-        self.stats_since = None;
+        if let Some(interval) = self.interval.take()
+            && interval.time.count() > 0
+        {
+            interval.log();
+        }
+    }
+}
+
+impl Interval {
+    /// An interval starting after `last`.
+    fn new(last: EndedPresent) -> Self {
+        Self {
+            since: last.ended,
+            last,
+            time: Tally::default(),
+            gap: Tally::default(),
+            flight_time: Tally::default(),
+            blocked: Tally::default(),
+            read_wait: Tally::default(),
+        }
     }
 
-    /// Logs the current statistics interval if it contains a present, and starts the next interval at its last present.
-    fn write_stats(&mut self) {
-        let (flight_time, blocked, read_wait) = (
-            take(&mut self.flight_time),
-            take(&mut self.blocked),
-            take(&mut self.read_wait),
-        );
-        let (Some(since), Some(last)) = (self.stats_since, self.last.take()) else {
-            return;
-        };
-        let present_time = take(&mut self.time);
+    /// Logs the statistics. The interval must contain a present.
+    fn log(&self) {
+        let Self {
+            since,
+            last,
+            time,
+            gap,
+            flight_time,
+            blocked,
+            read_wait,
+        } = self;
         // A run is on one rung, so either all of its frames were sent to the presenter or none were.
         let sent = flight_time.count() > 0;
         let secs = millis(last.ended - since) / 1000.;
-        self.stats_since = Some(last.ended);
         info!(
             kind = "present_stats",
             presented = last.frame.number,
-            presents = present_time.count(),
+            presents = time.count(),
             elapsed_s = format_args!("{secs:.2}"),
-            fps = format_args!("{:.2}", f64::from(present_time.count()) / secs),
+            fps = format_args!("{:.2}", f64::from(time.count()) / secs),
             via = last.frame.rung.label(),
             blit_ok = last.frame.blit_ok,
             hr = %Hex(last.code.0),
             managed_translations = MANAGED_TRANSLATIONS.load(Ordering::Relaxed),
-            present_mean_ms = %Millis(present_time.mean()),
-            present_max_ms = %Millis(present_time.max()),
+            present_mean_ms = %Millis(time.mean()),
+            present_max_ms = %Millis(time.max()),
+            gap_max_ms = %Millis(gap.max()),
             flight_mean_ms = sent.then(|| display(Millis(flight_time.mean()))),
             flight_max_ms = sent.then(|| display(Millis(flight_time.max()))),
             blocked = sent.then(|| blocked.count()),
@@ -549,19 +570,54 @@ impl Presents {
 #[cfg(test)]
 mod tests {
     use super::blit;
+    use crate::clock::frequency;
     use crate::d3d9::scale_pass::ScalePass;
     use crate::d3d9::scale_pass::test_hooks::DRAWS;
-    use crate::d3d9::state::{Chain, Owned, Rung};
+    use crate::d3d9::state::{Chain, EndedPresent, Owned, Presents, Rung, ShownFrame};
     use crate::d3d9::test_support::{
         PICTURE, back_buffer, device, direct3d, game_window, owned_target, pattern, placed, read_target, tolerance,
         worst,
     };
     use neopatch_policy::config::Scaling;
     use neopatch_policy::display::{Filter, Size};
+    use neopatch_policy::stats::Tally;
     use std::ptr::null;
-    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Foundation::{RECT, S_OK};
     use windows::Win32::Graphics::Direct3D9::{D3DBACKBUFFER_TYPE_MONO, D3DFMT_X8R8G8B8, D3DTEXF_LINEAR};
     use windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow;
+
+    #[test]
+    fn statistics_interval() {
+        let mut presents = Presents::default();
+        let mut end = |number, began, ended| {
+            let frame = ShownFrame {
+                number,
+                blit_ok: true,
+                rung: Rung::Dxgi,
+                sent_at: Some(began - 5),
+            };
+            presents.end(EndedPresent { frame, code: S_OK, began, ended });
+            let interval = presents.interval.as_ref().unwrap();
+            assert_eq!(interval.last.frame.number, number);
+            (interval.since, interval.time, interval.gap)
+        };
+        let tally = |durations: &[_]| {
+            let mut tally = Tally::default();
+            for &duration in durations {
+                tally.add(duration);
+            }
+            tally
+        };
+
+        assert_eq!(end(1, 100, 110), (110, tally(&[]), tally(&[])));
+        assert_eq!(end(2, 200, 230), (110, tally(&[30]), tally(&[120])));
+        assert_eq!(end(3, 500, 510), (110, tally(&[30, 10]), tally(&[120, 280])));
+
+        // The present that finishes an interval is not part of the next one, but the next gap starts at it.
+        let due = 110 + 10 * frequency().get();
+        assert_eq!(end(4, due - 1, due), (due, tally(&[]), tally(&[])));
+        assert_eq!(end(5, due + 1, due + 7), (due, tally(&[6]), tally(&[7])));
+    }
 
     #[test]
     fn rungs_that_follow_window() {

@@ -12,7 +12,7 @@ use super::presenter::Presenter;
 use super::presenter::test_hooks::{PRESENTS, QUERIES, RESIZES};
 use super::presenter::test_level::{AS_ON_WINDOWS, AS_SHIPPED, UNLINKED, set as set_test_level};
 use super::scale_pass::test_hooks::{DRAWS, SHADERS};
-use super::state::{Chain, DeviceState, Rung, ShownFrame};
+use super::state::{Chain, DeviceState, Interval, Rung};
 use super::test_support::{direct3d, game_window, hostile, unchanged_by};
 use super::wrapper::{DeviceWrapper, new_d3d9, real_device};
 use crate::clock::{frequency, now};
@@ -145,8 +145,16 @@ fn state<R>(dev: &IDirect3DDevice9, look: impl FnOnce(&DeviceState) -> R) -> R {
     look(&state.borrow(&tok))
 }
 
-/// The frame in flight.
-fn in_flight(st: &DeviceState) -> Option<ShownFrame> {
+/// The current statistics interval.
+fn interval(st: &DeviceState) -> &Interval {
+    st.presents
+        .interval
+        .as_ref()
+        .expect("the run's first present has ended")
+}
+
+/// The number of the frame in flight.
+fn in_flight(st: &DeviceState) -> Option<u64> {
     st.output().presenter().and_then(Presenter::in_flight)
 }
 
@@ -386,10 +394,9 @@ fn frame_in_flight_shown_by_pacer_or_next_present() {
     present(&dev).unwrap();
     state(&dev, |st| {
         assert_eq!(st.presents.shown, 1);
-        assert_eq!(in_flight(st).map(|frame| frame.number.get()), Some(1));
-        assert!(st.presents.stats_since.is_none());
+        assert_eq!(in_flight(st), Some(1));
+        assert!(st.presents.interval.is_none());
         assert!(!st.presents.flip_shown);
-        assert_eq!(st.presents.read_wait.count(), 1);
     });
     assert_eq!(last_sender(), dev.as_raw());
 
@@ -397,29 +404,28 @@ fn frame_in_flight_shown_by_pacer_or_next_present() {
     state(&dev, |st| {
         assert_eq!(st.presents.shown, 1);
         // A run's first present is not part of the first statistics interval.
-        assert!(st.presents.stats_since.is_some());
+        assert_eq!((interval(st).time.count(), interval(st).blocked.count()), (0, 0));
         assert!(st.presents.flip_shown);
-        assert_eq!((st.presents.time.count(), st.presents.blocked.count()), (0, 0));
     });
 
     present(&dev).unwrap();
     state(&dev, |st| {
-        assert_eq!(in_flight(st).map(|frame| frame.number.get()), Some(2));
+        assert_eq!(in_flight(st), Some(2));
     });
     present(&dev).unwrap();
     state(&dev, |st| {
         assert_eq!(st.presents.shown, 3);
         // This was the second present since a tick ended, so it is a pacing point and its own frame may already be shown.
-        assert!(in_flight(st).is_none_or(|frame| frame.number.get() == 3));
-        assert_eq!(st.presents.blocked.count(), 1);
-        assert!(st.presents.time.count() >= 1);
-        assert!(st.presents.flight_time.count() >= 1);
-        assert_eq!(st.presents.read_wait.count(), 3);
+        assert!(in_flight(st).is_none_or(|number| number == 3));
+        assert_eq!(interval(st).blocked.count(), 1);
+        assert!(interval(st).time.count() >= 1);
+        assert!(interval(st).flight_time.count() >= 1);
+        assert_eq!(interval(st).read_wait.count(), 2);
     });
     assert!(flight_ends(&dev));
     state(&dev, |st| {
-        assert_eq!((st.presents.time.count(), st.presents.flight_time.count()), (2, 2));
-        assert_eq!(st.presents.blocked.count(), 1);
+        assert_eq!((interval(st).time.count(), interval(st).flight_time.count()), (2, 2));
+        assert_eq!(interval(st).blocked.count(), 1);
     });
 }
 
@@ -437,14 +443,15 @@ fn frame_in_flight_shown_during_wait() {
     present(&dev).unwrap();
     state(&dev, |st| {
         assert!(in_flight(st).is_some());
-        assert!(st.presents.last.is_none());
+        assert_eq!(interval(st).time.count(), 0);
     });
     let began = now();
     tick();
     let woke = now();
     let shown = state(&dev, |st| {
         assert!(in_flight(st).is_none());
-        st.presents.last.unwrap().ended
+        assert_eq!(interval(st).time.count(), 1);
+        interval(st).last.ended
     });
     assert!(
         shown - began < (woke - began) / 2,
@@ -467,10 +474,10 @@ fn reset_and_release_with_frame_in_flight() {
     });
 
     tick();
-    state(&dev, |st| assert!(st.presents.stats_since.is_none()));
+    state(&dev, |st| assert!(st.presents.interval.is_none()));
     present(&dev).unwrap();
     state(&dev, |st| {
-        assert_eq!(in_flight(st).map(|frame| frame.number.get()), Some(2));
+        assert_eq!(in_flight(st), Some(2));
     });
     assert_eq!(last_sender(), dev.as_raw());
     drop(dev);
@@ -560,11 +567,11 @@ fn failed_follow() {
     present(&dev).unwrap();
     game.resize(TALLER_CLIENT);
     RESETS.set(true);
-    for _ in 0..2 {
+    for shown in [2, 3] {
         assert_eq!(present(&dev), Err(D3DERR_DEVICELOST));
         state(&dev, |st| {
             assert_eq!(st.output().rung(), None);
-            assert_eq!(st.presents.shown, 1);
+            assert_eq!(st.presents.shown, shown);
         });
     }
     RESETS.set(false);
@@ -640,8 +647,8 @@ fn check_presenter_failure(fail: fn(&Game), at_present: bool) {
         assert_eq!(Some(st.settled.presentation.swap_chain), st.window.client_size());
         assert_eq!(st.follow.resets.count(), 0);
         // A new run of presents has started. The present that found the failure is its first.
-        assert_eq!(st.presents.stats_since.is_some(), at_present);
-        assert!(st.presents.last.is_none());
+        let presents = st.presents.interval.as_ref().map(|interval| interval.time.count());
+        assert_eq!(presents, at_present.then_some(0));
     });
     assert!(!dummy_window_exists());
     assert_eq!(swap_chain_window(&dev), game.hwnd);
@@ -652,8 +659,7 @@ fn check_presenter_failure(fail: fn(&Game), at_present: bool) {
 
     present(&dev).unwrap();
     state(&dev, |st| {
-        assert!(st.presents.stats_since.is_some());
-        assert_eq!(st.presents.last.is_some(), at_present);
+        assert_eq!(interval(st).time.count(), u32::from(at_present));
     });
     present(&dev).unwrap();
     assert_eq!(shown_presents(&dev), shown + 2);
@@ -1117,9 +1123,9 @@ fn has_pass(st: &DeviceState) -> bool {
     st.owned.as_ref().is_some_and(|owned| owned.pass.is_some())
 }
 
-/// Whether the last present in the statistics interval was blitted.
+/// Whether the last present was blitted.
 fn blitted(st: &DeviceState) -> bool {
-    st.presents.last.is_some_and(|last| last.frame.blit_ok)
+    interval(st).last.frame.blit_ok
 }
 
 #[test]

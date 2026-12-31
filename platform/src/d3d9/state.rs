@@ -4,11 +4,11 @@ use super::device_window::DeviceWindow;
 use super::failure::Failure;
 use super::presenter::{DummyWindow, Presenter};
 use super::scale_pass::ScalePass;
+use crate::clock::now;
 use crate::thread::{MainRefCell, MainToken};
 use neopatch_policy::display::{NonEmptySize, Presentation};
 use neopatch_policy::stats::Tally;
 use std::mem::replace;
-use std::num::NonZero;
 use windows::Win32::Graphics::Direct3D9::{D3DFORMAT, D3DPRESENT_PARAMETERS, IDirect3DDevice9Ex, IDirect3DSurface9};
 use windows::core::HRESULT;
 use windows_sys::Win32::Foundation::HWND;
@@ -244,16 +244,11 @@ impl DeviceState {
         self.output.as_ref().unwrap()
     }
 
-    /// Sends the frame in the owned target to the presenter. `frame` creates the frame's record from the present statistics
-    /// and the number of clock ticks that [`Presenter::send`] spent waiting.
+    /// Sends the frame in the owned target to the presenter.
     /// Returns whether the frame was sent, which is `false` if there is no presenter. Returns the presenter's failure on error.
     ///
     /// This is the only use of the output while the state is borrowed.
-    pub(super) fn send(
-        &mut self,
-        dev: &IDirect3DDevice9Ex,
-        frame: impl FnOnce(&mut Presents, i64) -> ShownFrame,
-    ) -> Result<bool, Failure> {
+    pub(super) fn send(&mut self, dev: &IDirect3DDevice9Ex) -> Result<bool, Failure> {
         let Some(Output::Dxgi { presenter, .. }) = &mut self.output else {
             return Ok(false);
         };
@@ -261,7 +256,18 @@ impl DeviceState {
             .owned
             .as_ref()
             .expect("the DXGI rung is refused without owned targets");
-        presenter.send(dev, &owned.rt, |read_wait| frame(&mut self.presents, read_wait))?;
+        let presents = &mut self.presents;
+        presenter.send(dev, &owned.rt, |read_wait| {
+            if let Some(interval) = &mut presents.interval {
+                interval.read_wait.add(read_wait);
+            }
+            ShownFrame {
+                number: presents.shown,
+                blit_ok: true,
+                rung: Rung::Dxgi,
+                sent_at: Some(now()),
+            }
+        })?;
         Ok(true)
     }
 
@@ -279,7 +285,7 @@ impl DeviceState {
 #[derive(Clone, Copy)]
 pub(super) struct ShownFrame {
     /// The number of its present, counting from 1.
-    pub(super) number: NonZero<u64>,
+    pub(super) number: u64,
     pub(super) blit_ok: bool,
     /// The device's rung at the time of the present.
     pub(super) rung: Rung,
@@ -291,22 +297,11 @@ pub(super) struct ShownFrame {
 /// A run's first present is logged separately, and no statistics interval spans two runs.
 #[derive(Default)]
 pub(super) struct Presents {
-    /// Number of presents let through by the gate, including ones whose present call failed and ones whose frame is still in flight.
+    /// Number of presents let through by the gate, including ones on a lost device, ones whose present call failed,
+    /// and ones whose frame is still in flight.
     pub(super) shown: u64,
-    /// Durations of present calls in the current interval. Frames dropped while in flight have none.
-    pub(super) time: Tally,
-    /// Time from each present to the call that showed its frame on the DXGI rung. This is mostly the GPU's work on the game's drawing.
-    pub(super) flight_time: Tally,
-    /// Time that presents were blocked by the previous frame, which was still in flight. There are none while the GPU
-    /// and the game keep up, since each frame is shown during the next pacing point's wait. However, a late pacing point
-    /// does not wait and only checks the frame once, so the next present may be blocked even on a fast GPU.
-    pub(super) blocked: Tally,
-    /// Time that presents on the DXGI rung waited for Direct3D 11 to finish reading the shared texture before copying into it.
-    pub(super) read_wait: Tally,
-    /// The clock time when the current interval started. `None` before the run's first present.
-    pub(super) stats_since: Option<i64>,
-    /// The last present in the current interval.
-    pub(super) last: Option<LastPresent>,
+    /// The current statistics interval. `None` before the run's first present.
+    pub(super) interval: Option<Interval>,
     /// The blit stages that have been warned about. Each stage is only warned about once per device.
     pub(super) blit_warned: Vec<&'static str>,
     /// Whether a frame has been shown through a flip-model swap chain on the device's window.
@@ -317,13 +312,35 @@ pub(super) struct Presents {
     pub(super) flip_shown: bool,
 }
 
-/// The last present in an interval.
+/// Present statistics within an interval.
+pub(super) struct Interval {
+    /// The clock time when the interval started. This is when the present before it returned.
+    pub(super) since: i64,
+    /// The last present in the interval. If there are none yet, then this is the one before it.
+    pub(super) last: EndedPresent,
+    /// Durations of present calls. Frames dropped while in flight have none.
+    pub(super) time: Tally,
+    /// Time from the end of each present call to the end of the next one.
+    pub(super) gap: Tally,
+    /// Time from each present to the call that showed its frame on the DXGI rung. This is mostly the GPU's work on the game's drawing.
+    pub(super) flight_time: Tally,
+    /// Time that presents were blocked by the previous frame, which was still in flight. There are none while the GPU
+    /// and the game keep up, since each frame is shown during the next pacing point's wait. However, a late pacing point
+    /// does not wait and only checks the frame once, so the next present may be blocked even on a fast GPU.
+    pub(super) blocked: Tally,
+    /// Time that presents on the DXGI rung waited for Direct3D 11 to finish reading the shared texture before copying into it.
+    pub(super) read_wait: Tally,
+}
+
+/// A present call that has returned.
 #[derive(Clone, Copy)]
-pub(super) struct LastPresent {
+pub(super) struct EndedPresent {
     pub(super) frame: ShownFrame,
     /// The result of the present call.
     pub(super) code: HRESULT,
-    /// The clock time when the present call returned.
+    /// The clock time when the present call started.
+    pub(super) began: i64,
+    /// The clock time when it returned.
     pub(super) ended: i64,
 }
 

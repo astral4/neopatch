@@ -33,7 +33,7 @@ mod scaler;
 pub(super) use dummy_window::DummyWindow;
 
 use super::failure::Failure;
-use super::state::ShownFrame;
+use super::state::{EndedPresent, ShownFrame};
 use crate::clock::now;
 use crate::d3d9::device_window::DeviceWindow;
 use crate::system::wine_version;
@@ -44,7 +44,6 @@ use tracing::info;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct3D9::{D3DFORMAT, IDirect3D9Ex, IDirect3DDevice9Ex, IDirect3DSurface9};
 use windows::Win32::Graphics::Direct3D11::D3D11_TEXTURE2D_DESC;
-use windows::core::HRESULT;
 
 #[cfg(test)]
 use crate::d3d9::test_support::pattern;
@@ -129,16 +128,8 @@ pub(super) enum Landed {
     /// Direct3D 9 is not done with the frame yet.
     NotYet,
     /// Direct3D 9 was done with the frame, so Direct3D 11 drew it into the swap chain's back buffer and the swap chain was presented.
-    Shown {
-        /// The frame's record.
-        frame: ShownFrame,
-        /// The result of the present call. An error means that the presenter has failed.
-        code: HRESULT,
-        /// The clock time when the present call started.
-        began: i64,
-        /// The clock time when the present call returned.
-        ended: i64,
-    },
+    /// An error in the present's result means that the presenter has failed.
+    Shown(EndedPresent),
 }
 
 impl Presenter {
@@ -239,7 +230,7 @@ impl Presenter {
         self.turn = Turn::Read;
         let began = now();
         let code = self.scaler.present();
-        Ok(Landed::Shown { frame, code, began, ended: now() })
+        Ok(Landed::Shown(EndedPresent { frame, code, began, ended: now() }))
     }
 
     /// Gives up the frame in flight, if any. It is never shown. The texture becomes free since Direct3D 11 was not told to read it.
@@ -249,11 +240,11 @@ impl Presenter {
         }
     }
 
-    /// The frame in flight.
+    /// The number of the frame in flight.
     #[cfg(test)]
-    pub(super) const fn in_flight(&self) -> Option<ShownFrame> {
+    pub(super) const fn in_flight(&self) -> Option<u64> {
         match self.turn {
-            Turn::Flight(frame) => Some(frame),
+            Turn::Flight(frame) => Some(frame.number),
             Turn::Free | Turn::Read => None,
         }
     }
