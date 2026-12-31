@@ -228,12 +228,14 @@ impl Pacer {
     }
 
     /// Updates the pacer state. The game's frame function has returned, so the tick is over.
-    /// Records whether the game drew the tick for a captured picture (e.g. in the photo games).
-    const fn tick_ended(&mut self, forced_draw: bool) {
+    const fn tick_ended(&mut self) {
         self.presents_since_tick = 0;
-        if forced_draw {
-            self.gate.record_forced_draw();
-        }
+    }
+
+    /// Has the current tick drawn even though it was planned to be skipped. Its frame is still not shown.
+    /// Returns the tick's new plan, or `None` if it was not planned to be skipped.
+    pub fn force_draw(&mut self) -> Option<Drawing> {
+        self.gate.force_draw()
     }
 
     /// Determine whether the game's present should have its frame shown and whether the present is a pacing point.
@@ -573,7 +575,7 @@ mod tests {
     #[test]
     fn present_pacing_points() {
         let mut p = pacer_at(60);
-        p.tick_ended(false);
+        p.tick_ended();
         p.advance(0, ReplayState::Unwatched);
 
         assert!(!p.present().paced);
@@ -582,7 +584,7 @@ mod tests {
         assert!(p.present().paced);
         p.advance(2_000, ReplayState::Unwatched);
 
-        p.tick_ended(false);
+        p.tick_ended();
         p.advance(3_000, ReplayState::Unwatched);
         assert!(!p.present().paced);
 

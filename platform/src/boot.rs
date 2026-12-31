@@ -102,7 +102,7 @@ fn run(host: Host, pass: &Pass) {
         }
     };
     info!(kind = "patches_applied", sites = applied.len());
-    pacing::start(&cfg.framerate, desc.replay, desc.frameskip.captures);
+    pacing::start(&cfg.framerate, desc.replay, desc.frameskip);
     match desc.mode {
         ModeSource::Config(byte) => config_mode::install(byte),
         ModeSource::Dialog(layout) => dialog::install(layout),

@@ -8,6 +8,9 @@ use std::num::NonZero;
 use std::ptr::{read_volatile, with_exposed_provenance, with_exposed_provenance_mut, write_volatile};
 use tracing::warn;
 
+#[cfg(test)]
+use std::ptr::from_ref;
+
 /// The preferred image base of every supported game executable.
 // This is not read from the image's header because Wine does not update `ImageBase` when it relocates an executable.
 const PREFERRED_BASE: usize = 0x0040_0000;
@@ -21,6 +24,12 @@ pub(crate) fn host_slide() -> usize {
 /// Where the address `va` is in the host executable. `va` assumes that the executable is at [`PREFERRED_BASE`].
 pub(crate) fn live(va: usize) -> usize {
     va.wrapping_add(host_slide())
+}
+
+/// The address that `object` would have at [`PREFERRED_BASE`]. This is the inverse of [`live`] for a static of the test binary.
+#[cfg(test)]
+pub(crate) fn static_va<T>(object: &'static T) -> usize {
+    from_ref(object).expose_provenance().wrapping_sub(host_slide())
 }
 
 /// The address of a `T` in the host executable's image.
@@ -117,6 +126,15 @@ impl<T: Copy> ObjectField<T> {
         // SAFETY: Guaranteed by the caller.
         let object = unsafe { GameAddr::new(pointer) };
         Self { object, offset, _t: PhantomData }
+    }
+
+    /// The field `bytes` after this one in the same object.
+    ///
+    /// # Safety
+    ///
+    /// The requirements of [`Self::new`] must hold for the resulting field.
+    pub(crate) const unsafe fn byte_add(self, bytes: usize) -> Self {
+        Self { offset: self.offset + bytes, ..self }
     }
 
     /// The address of the field. Returns `None` if there is no object.

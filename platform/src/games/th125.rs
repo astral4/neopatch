@@ -33,8 +33,7 @@ pub(super) static DESCRIPTOR: GameDescriptor = GameDescriptor {
         test: FrameskipRead::new(0x0044_f1f9, Register::Edx),
         count: FrameskipRead::new(0x0041_ae5c, Register::Ecx),
         captures: Some(CaptureQueue {
-            object: unsafe { GameAddr::new(0x004d_0cb4) },
-            first: 0,
+            first: unsafe { ObjectField::new(0x004d_0cb4, 0) },
             slots: 4,
         }),
     },

@@ -31,9 +31,6 @@ pub trait Env {
     /// The reported refresh rate of the display that the game's frames are shown on.
     fn refresh_rate(&mut self) -> NonZero<u32>;
 
-    /// Whether the game forced the draw of the tick that just ended.
-    fn take_forced_draw(&mut self) -> bool;
-
     /// Logs `event`.
     fn log(&mut self, event: LogEvent);
 }
@@ -64,16 +61,13 @@ pub enum DriverCall {
     Present,
 }
 
-/// The game's frame function has returned, so the tick is over. Returns the plan for drawing the next tick.
-/// If another driver call is in progress, then the end of this tick is passed through, nothing is paced or planned,
-/// a forced draw is taken at the end of the next tick, and `None` is returned.
+/// The game's frame function has returned, so the tick is over. Returns the plan for drawing the next tick. If another driver call
+/// is in progress, then the end of this tick is passed through, nothing is paced or planned, and `None` is returned.
 pub fn end_tick(env: &mut impl Env) -> Option<Drawing> {
     if !enter(env, DriverCall::EndTick) {
         return None;
     }
-    // A forced draw of a tick skipped by the plan also takes the undrawn ticks before it.
-    let forced_draw = env.take_forced_draw();
-    env.with_pacer(|p| p.tick_ended(forced_draw));
+    env.with_pacer(Pacer::tick_ended);
     pace(env);
     // The next tick starts now.
     let plan = env.with_pacer(Pacer::plan);
@@ -152,7 +146,7 @@ fn point(env: &mut impl Env) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Drawing, DriverCall, LogEvent, end_tick, present};
+    use super::{Drawing, DriverCall, Env as _, LogEvent, Pacer, end_tick, present};
     use crate::pacer::fake::{Call, FREQ, FakeEnv, PERIOD, SHOOT, WATCHING, change_to, pacer_at};
     use crate::replay::ReplayMode;
     use std::num::NonZero;
@@ -182,22 +176,13 @@ mod tests {
     fn first_and_second_tick_end() {
         let mut env = env();
         assert_eq!(end_tick(&mut env), Some(Drawing::LeftToGame));
-        assert_eq!(
-            env.take_trace(),
-            [Call::TakeForcedDraw, Call::Now, Call::Replay, Call::Poll]
-        );
+        assert_eq!(env.take_trace(), [Call::Now, Call::Replay, Call::Poll]);
 
         env.clock = 20_000;
         end_tick(&mut env);
         assert_eq!(
             env.take_trace(),
-            [
-                Call::TakeForcedDraw,
-                Call::Now,
-                Call::Replay,
-                Call::Poll,
-                Call::Sleep(PERIOD)
-            ]
+            [Call::Now, Call::Replay, Call::Poll, Call::Sleep(PERIOD)]
         );
     }
 
@@ -211,7 +196,6 @@ mod tests {
         assert_eq!(
             env.take_trace(),
             [
-                Call::TakeForcedDraw,
                 Call::Now,
                 Call::Replay,
                 Call::Poll,
@@ -226,10 +210,7 @@ mod tests {
         env.in_flight = 5;
         env.clock = 10 * PERIOD;
         end_tick(&mut env);
-        assert_eq!(
-            env.take_trace(),
-            [Call::TakeForcedDraw, Call::Now, Call::Replay, Call::Poll]
-        );
+        assert_eq!(env.take_trace(), [Call::Now, Call::Replay, Call::Poll]);
     }
 
     #[test]
@@ -245,7 +226,6 @@ mod tests {
         end_tick(&mut env);
         let trace = env.take_trace();
         let [
-            Call::TakeForcedDraw,
             Call::Now,
             Call::Replay,
             Call::Log(LogEvent::Stats { stats, ended, target_fps }),
@@ -271,7 +251,6 @@ mod tests {
         assert_eq!(
             env.take_trace(),
             [
-                Call::TakeForcedDraw,
                 Call::Now,
                 Call::Replay,
                 Call::Log(LogEvent::ModeChanged(change_to(ReplayMode::Skip, 240))),
@@ -285,7 +264,6 @@ mod tests {
         assert_eq!(
             env.take_trace(),
             [
-                Call::TakeForcedDraw,
                 Call::Now,
                 Call::Replay,
                 Call::Log(LogEvent::ModeChanged(change_to(ReplayMode::Normal, 60))),
@@ -302,17 +280,17 @@ mod tests {
     #[test]
     fn undrawn_ticks_preceding_forced_draw() {
         let drawn = |t| Some(Drawing::Drawn { ticks: NonZero::new(t).unwrap() });
-        let skipped = |t| Some(Drawing::Skipped { ticks: NonZero::new(t).unwrap() });
+        let skipped = Some(Drawing::Skipped);
 
         let mut env = env_at(240);
         env.read_display();
 
         assert_eq!(end_tick(&mut env), drawn(1));
-        assert_eq!(end_tick(&mut env), skipped(1));
-        assert_eq!(end_tick(&mut env), skipped(2));
+        assert_eq!(end_tick(&mut env), skipped);
+        assert_eq!(end_tick(&mut env), skipped);
 
-        env.forced_draw = true;
-        assert_eq!(end_tick(&mut env), skipped(1));
+        assert_eq!(env.with_pacer(Pacer::force_draw), drawn(2));
+        assert_eq!(end_tick(&mut env), skipped);
         assert_eq!(end_tick(&mut env), drawn(2));
     }
 
@@ -349,7 +327,6 @@ mod tests {
         assert_eq!(
             env.take_trace(),
             [
-                Call::TakeForcedDraw,
                 Call::Now,
                 Call::Replay,
                 Call::Poll,

@@ -125,9 +125,8 @@ pub enum Drawing {
     LeftToGame,
     /// The tick is drawn. Its frame stands for `ticks` ticks: itself and the undrawn ones before it.
     Drawn { ticks: NonZero<u32> },
-    /// The tick is not drawn. If the game forces the draw, then its frame stands for `ticks` ticks:
-    /// itself and the undrawn ones before it.
-    Skipped { ticks: NonZero<u32> },
+    /// The tick is not drawn unless the game needs it.
+    Skipped,
 }
 
 /// Decides which frames are drawn and shown in a session.
@@ -162,14 +161,14 @@ impl FrameGate {
             Drawing::Drawn { ticks }
         } else {
             self.undrawn = ticks.get();
-            Drawing::Skipped { ticks }
+            Drawing::Skipped
         }
     }
 
-    /// Records that the game drew the last planned tick for a captured picture even though it was planned to be skipped.
-    /// The tick's present still follows the plan.
-    pub(super) const fn record_forced_draw(&mut self) {
-        self.undrawn = 0;
+    /// Forces the last planned tick to be drawn. Returns its new plan, or `None` if it was not planned to be skipped.
+    /// The tick's present still follows the old plan, so the frame is not shown.
+    pub(super) fn force_draw(&mut self) -> Option<Drawing> {
+        NonZero::new(take(&mut self.undrawn)).map(|ticks| Drawing::Drawn { ticks })
     }
 
     /// Whether a present at `game_time` is shown. A tick's `own` present (i.e. its first) follows the tick's plan.
@@ -234,10 +233,6 @@ mod tests {
         Drawing::Drawn { ticks: NonZero::new(ticks).unwrap() }
     }
 
-    fn skipped(ticks: u32) -> Drawing {
-        Drawing::Skipped { ticks: NonZero::new(ticks).unwrap() }
-    }
-
     /// Plans `count` ticks starting from tick number `first`.
     /// Returns the number of each drawn tick and how many ticks its frame stands for.
     fn drawn_ticks(gate: &mut FrameGate, fps: u32, first: u64, count: u64, interval: u8) -> Vec<(u64, u32)> {
@@ -247,7 +242,7 @@ mod tests {
                 let at = i64::try_from(number).unwrap() * period;
                 match plan(gate, fps, at, interval) {
                     Drawing::Drawn { ticks } => Some((number, ticks.get())),
-                    Drawing::Skipped { .. } => None,
+                    Drawing::Skipped => None,
                     Drawing::LeftToGame => panic!("frames are spaced"),
                 }
             })
@@ -386,8 +381,8 @@ mod tests {
     fn ticks_at_uncapped_rate() {
         let mut gate = FrameGate::new();
         assert_eq!(plan(&mut gate, 0, 100_000, 1), drawn(1));
-        assert_eq!(plan(&mut gate, 0, 100_001, 1), skipped(1));
-        assert_eq!(plan(&mut gate, 0, 100_000 + SHORTEST_REFRESH - 1, 1), skipped(2));
+        assert_eq!(plan(&mut gate, 0, 100_001, 1), Drawing::Skipped);
+        assert_eq!(plan(&mut gate, 0, 100_000 + SHORTEST_REFRESH - 1, 1), Drawing::Skipped);
         assert_eq!(plan(&mut gate, 0, 100_000 + SHORTEST_REFRESH, 1), drawn(3));
         assert!(admit(&mut gate, 0, true, 100_000 + SHORTEST_REFRESH));
     }
@@ -399,7 +394,7 @@ mod tests {
 
         let mut gate = FrameGate::new();
         assert_eq!(drawn_ticks(&mut gate, 480, 0, 40, 2), [(0, 1), (16, 16), (32, 16)]);
-        assert_eq!(plan(&mut gate, 480, 40 * FAST, 2), skipped(8));
+        assert_eq!(plan(&mut gate, 480, 40 * FAST, 2), Drawing::Skipped);
         assert!(!admit(&mut gate, 480, true, 40 * FAST));
     }
 
@@ -449,7 +444,7 @@ mod tests {
         let mut gate = FrameGate::new();
         assert_eq!(plan(&mut gate, 480, 0, 1), drawn(1));
         assert!(admit(&mut gate, 480, true, 0));
-        assert_eq!(plan(&mut gate, 480, FAST, 1), skipped(1));
+        assert_eq!(plan(&mut gate, 480, FAST, 1), Drawing::Skipped);
         assert!(!admit(&mut gate, 480, true, FAST));
 
         assert_eq!(drawn_ticks(&mut gate, 480, 3, 6, 1), [(8, 7)]);
@@ -497,8 +492,8 @@ mod tests {
         let mut gate = FrameGate::new();
         assert_eq!(plan(&mut gate, 60, 0, 1), Drawing::LeftToGame);
         assert_eq!(plan(&mut gate, 480, 8 * FAST, 1), drawn(1));
-        assert_eq!(plan(&mut gate, 480, 9 * FAST, 1), skipped(1));
-        assert_eq!(plan(&mut gate, 480, 10 * FAST, 1), skipped(2));
+        assert_eq!(plan(&mut gate, 480, 9 * FAST, 1), Drawing::Skipped);
+        assert_eq!(plan(&mut gate, 480, 10 * FAST, 1), Drawing::Skipped);
 
         // There were undrawn ticks, so one tick is drawn before the game takes over.
         assert_eq!(plan(&mut gate, 60, 2 * PERIOD, 1), drawn(3));
@@ -512,7 +507,7 @@ mod tests {
         // The grid is unaffected by ticks left to the game.
         assert_eq!(plan(&mut gate, 480, 48 * FAST, 1), drawn(1));
         assert_eq!(plan(&mut gate, 60, 49 * FAST, 1), Drawing::LeftToGame);
-        assert_eq!(plan(&mut gate, 480, 50 * FAST, 1), skipped(1));
+        assert_eq!(plan(&mut gate, 480, 50 * FAST, 1), Drawing::Skipped);
         assert_eq!(plan(&mut gate, 480, 56 * FAST, 1), drawn(2));
     }
 
@@ -520,9 +515,10 @@ mod tests {
     fn forced_draw() {
         let mut gate = FrameGate::new();
         assert_eq!(drawn_ticks(&mut gate, 480, 0, 2, 1), [(0, 1)]);
-        assert_eq!(plan(&mut gate, 480, 2 * FAST, 1), skipped(2));
+        assert_eq!(plan(&mut gate, 480, 2 * FAST, 1), Drawing::Skipped);
 
-        gate.record_forced_draw();
+        assert_eq!(gate.force_draw(), Some(drawn(2)));
+        assert_eq!(gate.force_draw(), None);
         assert!(!admit(&mut gate, 480, true, 2 * FAST));
         assert_eq!(drawn_ticks(&mut gate, 480, 3, 6, 1), [(8, 6)]);
     }

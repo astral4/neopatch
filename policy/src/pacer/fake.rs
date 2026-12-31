@@ -41,7 +41,6 @@ pub(super) enum Call {
     Replay,
     ResyncMusic,
     RefreshRate,
-    TakeForcedDraw,
     Log(LogEvent),
     /// A present's submission of a frame indicating whether the frame was shown.
     Submit(bool),
@@ -55,8 +54,6 @@ pub(super) struct FakeEnv {
     pub(super) replay: ReplayState,
     display_hz: NonZero<u32>,
     pub(super) in_flight: u32,
-    /// Whether the game forces the draw of the tick that ends next. Taken as the tick ends.
-    pub(super) forced_draw: bool,
     /// Run once at the next look at the frame in flight.
     pub(super) on_poll: Option<fn(&mut FakeEnv)>,
 }
@@ -70,7 +67,6 @@ impl FakeEnv {
             replay: ReplayState::default(),
             display_hz: NonZero::new(60).unwrap(),
             in_flight: 0,
-            forced_draw: false,
             on_poll: None,
         }
     }
@@ -122,11 +118,6 @@ impl Env for FakeEnv {
     fn refresh_rate(&mut self) -> NonZero<u32> {
         self.trace.push(Call::RefreshRate);
         self.display_hz
-    }
-
-    fn take_forced_draw(&mut self) -> bool {
-        self.trace.push(Call::TakeForcedDraw);
-        take(&mut self.forced_draw)
     }
 
     fn log(&mut self, event: LogEvent) {

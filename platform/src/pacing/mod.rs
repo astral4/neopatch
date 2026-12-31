@@ -17,7 +17,7 @@ mod replay;
 pub(crate) use frameskip::{CaptureQueue, Frameskip, FrameskipRead, undrawn_read_site};
 pub(crate) use replay::{ImageStateLayout, InputWord, ObjectStateLayout, ReplayLayout, SharedFocus, SkipKey};
 
-use frameskip::{arm, leave_answers, take_forced_draw};
+use frameskip::leave_answers;
 
 use crate::clock::{Millis, Timer, frequency, millis, now};
 use crate::d3d9::poll_in_flight;
@@ -29,7 +29,7 @@ use crate::window::main_hwnd;
 use crate::{Hex, log_once};
 use neopatch_policy::config::Framerate;
 use neopatch_policy::pacer::{
-    Env, LogEvent, ModeChange, Pacer, Stats, end_tick as end_tick_pacer, present as present_pacer,
+    Drawing, Env, LogEvent, ModeChange, Pacer, Stats, end_tick as end_tick_pacer, present as present_pacer,
 };
 use neopatch_policy::replay::ReplayState;
 use neopatch_policy::x86::patch::DirectCall;
@@ -47,6 +47,7 @@ struct PacerHost {
     timer: Timer,
     /// The location of the game's replay state. `None` for a game without replays.
     replay: Option<ReplayLayout>,
+    frameskip: Frameskip,
 }
 
 /// The session's pacer. Empty until [`start`] is called and if the game is left unpatched.
@@ -90,10 +91,6 @@ impl Env for Platform<'_> {
 
     fn refresh_rate(&mut self) -> NonZero<u32> {
         refresh_rate(display_monitor())
-    }
-
-    fn take_forced_draw(&mut self) -> bool {
-        take_forced_draw()
     }
 
     fn log(&mut self, event: LogEvent) {
@@ -147,20 +144,19 @@ fn display_monitor() -> HMONITOR {
 }
 
 /// Sets up the session's pacer. This should be called once, after the game's patches are applied.
-/// `captures` is only used for photo games (see [`CaptureQueue`]).
-pub(crate) fn start(framerate: &Framerate, replay: Option<ReplayLayout>, captures: Option<CaptureQueue>) {
-    arm(captures);
+pub(crate) fn start(framerate: &Framerate, replay: Option<ReplayLayout>, frameskip: Frameskip) {
     let host = PacerHost {
         pacer: MainRefCell::new(Pacer::new(frequency(), framerate.clone())),
         timer: Timer::new(),
         replay,
+        frameskip,
     };
     drop(HOST.set(host));
     info!(
         kind = "pacing",
         frame_function = %Hex(FRAME_FUNCTION.load(Ordering::Relaxed)),
         draw_interval = framerate.draw_interval,
-        captures = captures.is_some(),
+        captures = frameskip.captures.is_some(),
     );
 }
 
@@ -228,6 +224,17 @@ extern "C" fn end_tick() {
     if let Some(drawing) = end_tick_pacer(&mut Platform { host, tok: &mut tok }) {
         leave_answers(drawing);
     }
+}
+
+/// Has the current tick drawn if it was planned to be skipped but the game needs it drawn. Returns the tick's new plan.
+/// Ticks are only planned on the render thread, so this returns `None` on any other.
+fn force_draw() -> Option<Drawing> {
+    let tok = MainToken::current()?;
+    let host = HOST.get()?;
+    if !host.frameskip.needs_draw(&tok) {
+        return None;
+    }
+    host.pacer.borrow_mut(&tok).force_draw()
 }
 
 /// The game's call of its frame function. Addresses assume that the image is at its preferred base.

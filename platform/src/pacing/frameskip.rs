@@ -12,15 +12,17 @@
 //! An answer can only be read once. A read without an answer gets 0, which makes the game draw every tick,
 //! so ticks without a plan are drawn. Photo games also draw a tick if they have a picture to capture (see [`CaptureQueue`]).
 
+use super::force_draw;
 use crate::fnptr::exposed_addr;
-use crate::game_addr::GameAddr;
+use crate::game_addr::ObjectField;
 use crate::hooks::patch::Site;
+use crate::thread::MainToken;
 use neopatch_policy::pacer::Drawing;
 use neopatch_policy::x86::patch::{ByteLoad, PatchSite, Register, addr32};
 use std::arch::naked_asm;
 use std::cmp::min;
 use std::num::NonZero;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// The distance between two capture requests in bytes.
 const CAPTURE_STRIDE: usize = 0x28;
@@ -31,15 +33,23 @@ const CAPTURE_STRIDE: usize = 0x28;
 /// into the photo's texture. The tick must therefore be drawn even if the plan skips it.
 /// Otherwise, the photo would have a later picture or none at all.
 ///
-/// The requests are in an object that the game has a pointer to. The first word of a request is negative if it is unused.
+/// The requests are in an object that the game has a pointer to.
 #[derive(Clone, Copy)]
 pub(crate) struct CaptureQueue {
-    /// The game's pointer to the object. Null if the object does not exist yet.
-    pub(crate) object: GameAddr<u32>,
-    /// The offset of the first request in the object.
-    pub(crate) first: usize,
-    /// The number of requests in the object.
-    pub(crate) slots: u32,
+    /// The first word of the first request. Negative if the request is unused.
+    pub(crate) first: ObjectField<i32>,
+    /// The number of requests in the object. They are [`CAPTURE_STRIDE`] bytes apart.
+    pub(crate) slots: usize,
+}
+
+impl CaptureQueue {
+    /// Whether a request is waiting for the next frame.
+    fn is_waiting(self, tok: &MainToken) -> bool {
+        (0..self.slots)
+            // SAFETY: The object has `slots` requests.
+            .map(|slot| unsafe { self.first.byte_add(slot * CAPTURE_STRIDE) })
+            .any(|request| request.read(tok).is_some_and(|word| word >= 0))
+    }
 }
 
 /// A read of a game's frameskip setting. Addresses assume that the image is at its preferred base.
@@ -71,7 +81,9 @@ impl FrameskipRead {
 pub(crate) struct Frameskip {
     /// The address of the setting, which is the drawing interval - 1.
     pub(crate) setting: usize,
-    /// The read for the test of whether to draw a tick.
+    /// The read for the test of whether to draw a tick. The game must not have a value in a floating-point or vector register there.
+    ///
+    /// In every supported game, this is between the calls that update the tick and the ones that draw it.
     pub(crate) test: FrameskipRead,
     /// The read for counting the ticks that a drawn frame stands for.
     pub(crate) count: FrameskipRead,
@@ -80,6 +92,11 @@ pub(crate) struct Frameskip {
 }
 
 impl Frameskip {
+    /// Whether the game needs the current tick drawn even if the plan skips it.
+    pub(super) fn needs_draw(&self, tok: &MainToken) -> bool {
+        self.captures.is_some_and(|queue| queue.is_waiting(tok))
+    }
+
     /// The rewrites of both reads.
     pub(crate) fn sites(self) -> [Site; 2] {
         let test = match self.test.load.register() {
@@ -161,27 +178,6 @@ static COUNT_ANSWER: AtomicU32 = AtomicU32::new(NO_ANSWER);
 /// The answer for the drawing of a spell card's background in th06. The same as [`COUNT_ANSWER`].
 static UNDRAWN_ANSWER: AtomicU32 = AtomicU32::new(NO_ANSWER);
 
-/// The address of the game's pointer to the object with its capture requests, the offset of the first request in the object,
-/// and the number of requests. The address is 0 for a game without capture requests.
-static CAPTURES: AtomicUsize = AtomicUsize::new(0);
-static CAPTURE_FIRST: AtomicUsize = AtomicUsize::new(0);
-static CAPTURE_SLOTS: AtomicU32 = AtomicU32::new(0);
-
-/// The value for [`COUNT_ANSWER`] and [`UNDRAWN_ANSWER`] if the game draws a skipped tick for a capture.
-static FORCED_ANSWER: AtomicU32 = AtomicU32::new(0);
-
-/// Nonzero if a capture made the game draw a tick that the plan did not. Read by [`take_forced_draw`].
-static FORCED_DRAW: AtomicU32 = AtomicU32::new(0);
-
-/// Sets where the game keeps its requests to capture pictures. This must be called before the game runs.
-pub(super) fn arm(captures: Option<CaptureQueue>) {
-    if let Some(queue) = captures {
-        CAPTURE_FIRST.store(queue.first, Ordering::Relaxed);
-        CAPTURE_SLOTS.store(queue.slots, Ordering::Relaxed);
-        CAPTURES.store(queue.object.addr(), Ordering::Relaxed);
-    }
-}
-
 /// Leaves answers for the game's reads of its frameskip setting based on the plan for the tick that starts now.
 pub(super) fn leave_answers(drawing: Drawing) {
     // The game adds 1 for the drawn tick itself.
@@ -189,19 +185,21 @@ pub(super) fn leave_answers(drawing: Drawing) {
     let (test, before) = match drawing {
         Drawing::LeftToGame => (NO_ANSWER, NO_ANSWER),
         Drawing::Drawn { ticks } => (DRAW, undrawn_before(ticks)),
-        Drawing::Skipped { ticks } => {
-            FORCED_ANSWER.store(undrawn_before(ticks), Ordering::Relaxed);
-            (PASS, NO_ANSWER)
-        }
+        Drawing::Skipped => (PASS, NO_ANSWER),
     };
     TEST_ANSWER.store(test, Ordering::Relaxed);
     COUNT_ANSWER.store(before, Ordering::Relaxed);
     UNDRAWN_ANSWER.store(before, Ordering::Relaxed);
 }
 
-/// Whether a capture made the game draw the last tick even though the plan did not. Resets to `false` after being read.
-pub(super) fn take_forced_draw() -> bool {
-    FORCED_DRAW.swap(0, Ordering::Relaxed) != 0
+/// Takes the answer for the draw test. A tick that is planned to be skipped is first planned again if the game needs it drawn.
+extern "C" fn answer_draw_test() -> u32 {
+    if TEST_ANSWER.load(Ordering::Relaxed) == PASS
+        && let Some(drawing) = force_draw()
+    {
+        leave_answers(drawing);
+    }
+    TEST_ANSWER.swap(NO_ANSWER, Ordering::Relaxed)
 }
 
 /// Defines a thunk that replaces a read of the setting into a register by the frame counter (or by the drawing in th06).
@@ -224,83 +222,32 @@ macro_rules! answer_thunk {
     };
 }
 
-/// Defines a thunk that replaces a read of the setting into a register by the draw test. The register gets the answer,
-/// which is then reset. If a capture request is waiting, then the register gets [`DRAW`] instead. In that case,
-/// [`FORCED_DRAW`] is set unless the tick was planned to be drawn, and a tick planned to be skipped also gets its other answers
-/// (see [`FORCED_ANSWER`]).
+/// Defines a thunk that replaces a read of the setting into a register by the draw test. The register gets the result
+/// of [`answer_draw_test`]. `$saved` is the offset of the register's value after a `pushad`.
 ///
-/// Nothing else is changed except for the flags, which no supported game reads before setting them again.
+/// The other general registers are preserved. The flags are not, but no supported game reads them before setting them again.
 macro_rules! test_thunk {
-    ($name:ident, $reg:literal) => {
+    ($name:ident, $saved:literal) => {
         /// # Safety
         ///
         /// This must only be reached through [`FrameskipRead::site`].
         #[unsafe(naked)]
         unsafe extern "custom" fn $name() {
             naked_asm!(
-                concat!("mov ", $reg, ", {none}"),
-                concat!("xchg ", $reg, ", dword ptr [{answer}]"),
-                // The tick is planned to be drawn.
-                concat!("cmp ", $reg, ", {draw}"),
-                "je 9f",
-                "push esi",
-                "push edi",
-                // Look for a request whose first word is not negative. The object may not exist yet.
-                "mov esi, dword ptr [{captures}]",
-                "test esi, esi",
-                "jz 7f",
-                "mov esi, dword ptr [esi]",
-                "test esi, esi",
-                "jz 7f",
-                "add esi, dword ptr [{first}]",
-                "mov edi, dword ptr [{slots}]",
-                "3:",
-                "test edi, edi",
-                "jz 7f",
-                "cmp dword ptr [esi], 0",
-                "jge 5f",
-                "add esi, {stride}",
-                "dec edi",
-                "jmp 3b",
-                // There is a request, so the tick is drawn. If it was planned to be skipped, set its other answers.
-                "5:",
-                concat!("cmp ", $reg, ", {pass}"),
-                "jne 6f",
-                "mov esi, dword ptr [{forced_answer}]",
-                "mov dword ptr [{count}], esi",
-                "mov dword ptr [{undrawn}], esi",
-                "6:",
-                "mov dword ptr [{forced_draw}], 1",
-                concat!("mov ", $reg, ", {draw}"),
-                "pop edi",
-                "pop esi",
+                "pushad",
+                "call {answer_draw_test}",
+                concat!("mov dword ptr [esp + ", $saved, "], eax"),
+                "popad",
                 "ret",
-                // There is no request.
-                "7:",
-                "pop edi",
-                "pop esi",
-                "9:",
-                "ret",
-                none = const NO_ANSWER,
-                draw = const DRAW,
-                pass = const PASS,
-                stride = const CAPTURE_STRIDE,
-                answer = sym TEST_ANSWER,
-                captures = sym CAPTURES,
-                first = sym CAPTURE_FIRST,
-                slots = sym CAPTURE_SLOTS,
-                forced_answer = sym FORCED_ANSWER,
-                count = sym COUNT_ANSWER,
-                undrawn = sym UNDRAWN_ANSWER,
-                forced_draw = sym FORCED_DRAW,
+                answer_draw_test = sym answer_draw_test,
             )
         }
     };
 }
 
-test_thunk!(test_into_eax, "eax");
-test_thunk!(test_into_ecx, "ecx");
-test_thunk!(test_into_edx, "edx");
+test_thunk!(test_into_eax, 28);
+test_thunk!(test_into_ecx, 24);
+test_thunk!(test_into_edx, 20);
 answer_thunk!(count_into_eax, "eax", COUNT_ANSWER);
 answer_thunk!(count_into_ecx, "ecx", COUNT_ANSWER);
 answer_thunk!(count_into_edx, "edx", COUNT_ANSWER);
@@ -308,9 +255,7 @@ answer_thunk!(undrawn_into_edx, "edx", UNDRAWN_ANSWER);
 
 #[cfg(test)]
 pub(super) mod test_hooks {
-    use super::{
-        COUNT_ANSWER, DRAW, FORCED_ANSWER, NO_ANSWER, PASS, TEST_ANSWER, UNDRAWN_ANSWER, count_into_eax, test_into_eax,
-    };
+    use super::{COUNT_ANSWER, DRAW, NO_ANSWER, PASS, TEST_ANSWER, UNDRAWN_ANSWER, answer_draw_test, count_into_eax};
     use neopatch_policy::pacer::Drawing;
     use std::arch::asm;
     use std::num::NonZero;
@@ -326,19 +271,14 @@ pub(super) mod test_hooks {
         ) {
             (NO_ANSWER, NO_ANSWER, NO_ANSWER) => Drawing::LeftToGame,
             (DRAW, undrawn, same) if undrawn == same => Drawing::Drawn { ticks: ticks(undrawn) },
-            (PASS, NO_ANSWER, NO_ANSWER) => Drawing::Skipped {
-                ticks: ticks(FORCED_ANSWER.load(Ordering::Relaxed)),
-            },
+            (PASS, NO_ANSWER, NO_ANSWER) => Drawing::Skipped,
             other => panic!("no plan leaves {other:x?}"),
         }
     }
 
     /// Whether the draw test makes the game draw the current tick. Resets the answer.
     pub(crate) fn test_read_draws() -> bool {
-        let answer: u32;
-        // SAFETY: The thunk has no arguments, returns in `eax`, and changes nothing but the flags.
-        unsafe { asm!("call {thunk}", thunk = sym test_into_eax, out("eax") answer) };
-        answer == DRAW
+        answer_draw_test() == DRAW
     }
 
     /// The number of undrawn ticks that the frame counter reads. Resets the answer.
@@ -353,11 +293,12 @@ pub(super) mod test_hooks {
 #[cfg(test)]
 mod tests {
     use super::{
-        CAPTURE_FIRST, CAPTURE_SLOTS, CAPTURES, COUNT_ANSWER, DRAW, FORCED_ANSWER, FORCED_DRAW, Frameskip,
-        FrameskipRead, NO_ANSWER, PASS, Register, TEST_ANSWER, UNDRAWN_ANSWER, test_into_eax, undrawn_read_site,
+        CAPTURE_STRIDE, COUNT_ANSWER, CaptureQueue, DRAW, Frameskip, FrameskipRead, NO_ANSWER, PASS, Register,
+        TEST_ANSWER, UNDRAWN_ANSWER, undrawn_read_site,
     };
-    use crate::fnptr::exposed_addr;
+    use crate::game_addr::{ObjectField, static_va};
     use crate::games::ALL;
+    use crate::thread::MainToken;
     use neopatch_policy::x86::patch::{PatchSite, call_target};
     use std::arch::asm;
     use std::sync::atomic::{AtomicI32, AtomicU32, AtomicUsize, Ordering};
@@ -393,6 +334,7 @@ mod tests {
                 inout("eax") MARKS[0] => eax,
                 inout("ecx") MARKS[1] => ecx,
                 inout("edx") MARKS[2] => edx,
+                clobber_abi("C"),
             );
         }
         [
@@ -455,53 +397,25 @@ mod tests {
     }
 
     #[test]
-    fn drawing_with_capture_request() {
+    fn waiting_capture_requests() {
         // There are 3 requests starting at offset 0x10; i.e. their first words are at indices 4, 14, and 24.
-        static OBJECT: [AtomicI32; 34] = [const { AtomicI32::new(-1) }; 34];
+        const _: () = assert!(CAPTURE_STRIDE == 10 * size_of::<i32>());
+        static OBJECT: [AtomicI32; 44] = [const { AtomicI32::new(-1) }; 44];
         static POINTER: AtomicUsize = AtomicUsize::new(0);
 
-        CAPTURE_FIRST.store(0x10, Ordering::Relaxed);
-        CAPTURE_SLOTS.store(3, Ordering::Relaxed);
-        CAPTURES.store((&raw const POINTER).expose_provenance(), Ordering::Relaxed);
-        FORCED_ANSWER.store(5, Ordering::Relaxed);
-        let read = |planned| {
-            TEST_ANSWER.store(planned, Ordering::Relaxed);
-            let [eax, ecx, edx, esi, edi] = call_read_thunk(exposed_addr(test_into_eax));
-            assert_eq!([ecx, edx, esi, edi], [MARKS[1], MARKS[2], MARKS[3], MARKS[4]]);
-            assert_eq!(TEST_ANSWER.load(Ordering::Relaxed), NO_ANSWER);
-            eax
-        };
-        let forced = || FORCED_DRAW.swap(0, Ordering::Relaxed) != 0;
+        let tok = MainToken::claim().unwrap();
+        let first = unsafe { ObjectField::new(static_va(&POINTER), 0x10) };
+        let waiting = || CaptureQueue { first, slots: 3 }.is_waiting(&tok);
 
-        assert_eq!(read(PASS), PASS);
+        assert!(!waiting());
         POINTER.store(OBJECT.as_ptr().expose_provenance(), Ordering::Relaxed);
-        assert_eq!(read(PASS), PASS);
-        assert_eq!(read(NO_ANSWER), NO_ANSWER);
-        assert!(!forced());
+        assert!(!waiting());
 
-        for word in [4, 14, 24] {
+        for (word, expected) in [(4, true), (14, true), (24, true), (0, false), (5, false), (34, false)] {
             OBJECT[word].store(0x1e, Ordering::Relaxed);
-
-            COUNT_ANSWER.store(NO_ANSWER, Ordering::Relaxed);
-            UNDRAWN_ANSWER.store(NO_ANSWER, Ordering::Relaxed);
-            assert_eq!(read(PASS), DRAW);
-            assert_eq!(COUNT_ANSWER.load(Ordering::Relaxed), 5);
-            assert_eq!(UNDRAWN_ANSWER.load(Ordering::Relaxed), 5);
-            assert!(forced());
-
-            COUNT_ANSWER.store(NO_ANSWER, Ordering::Relaxed);
-            assert_eq!(read(NO_ANSWER), DRAW);
-            assert_eq!(COUNT_ANSWER.load(Ordering::Relaxed), NO_ANSWER);
-            assert!(forced());
-
-            COUNT_ANSWER.store(3, Ordering::Relaxed);
-            assert_eq!(read(DRAW), DRAW);
-            assert_eq!(COUNT_ANSWER.load(Ordering::Relaxed), 3);
-            assert!(!forced());
-
+            assert_eq!(waiting(), expected, "{word}");
             OBJECT[word].store(-1, Ordering::Relaxed);
         }
-        assert_eq!(read(PASS), PASS);
     }
 
     #[test]

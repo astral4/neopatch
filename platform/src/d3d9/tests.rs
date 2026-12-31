@@ -17,9 +17,10 @@ use super::test_support::{direct3d, game_window, hostile, unchanged_by};
 use super::wrapper::{DeviceWrapper, new_d3d9, real_device};
 use crate::clock::{frequency, now};
 use crate::com::Wrapper as _;
-use crate::game_addr::{GameAddr, host_slide};
+use crate::game_addr::{ObjectField, static_va};
+use crate::games::ALL;
 use crate::pacing::test_hooks::{count_read, test_read_draws, tick};
-use crate::pacing::{CaptureQueue, start as start_pacing};
+use crate::pacing::{CaptureQueue, Frameskip, start as start_pacing};
 use crate::screen::{PlannedShape, refresh_rate, window_monitor, window_monitor_rect};
 use crate::session::settle as settle_session;
 use crate::system::wine_version;
@@ -77,7 +78,8 @@ impl Game {
         let mut config = Config::default();
         config.display.mode = mode;
         configure(&mut config);
-        start_pacing(&config.framerate, None, captures);
+        let frameskip = Frameskip { captures, ..ALL[0].frameskip };
+        start_pacing(&config.framerate, None, frameskip);
         settle_session(config, Resolution::R640x480);
         let _claimed = MainToken::claim().expect("the render thread is not claimed yet");
         let hwnd = game_window(CLIENT);
@@ -877,7 +879,7 @@ fn run_ticks(dev: &IDirect3DDevice9) -> u64 {
                 present(dev).unwrap();
                 until += now() - presenting;
             }
-            Drawing::Skipped { .. } => {}
+            Drawing::Skipped => {}
             Drawing::LeftToGame => panic!("frames are spaced"),
         }
     }
@@ -894,14 +896,10 @@ fn drawn(ticks: u32) -> Drawing {
     Drawing::Drawn { ticks: NonZero::new(ticks).unwrap() }
 }
 
-fn skipped(ticks: u32) -> Drawing {
-    Drawing::Skipped { ticks: NonZero::new(ticks).unwrap() }
-}
-
 /// Ends ticks until one is not skipped. Returns the number of skipped ticks and the plan for the last one.
 fn tick_until_drawn() -> (u32, Drawing) {
     zip(0.., repeat_with(tick))
-        .find(|&(_, drawing)| !matches!(drawing, Drawing::Skipped { .. }))
+        .find(|&(_, drawing)| !matches!(drawing, Drawing::Skipped))
         .unwrap()
 }
 
@@ -929,7 +927,7 @@ fn uncapped_ticks() {
     assert_eq!(shown_presents(&dev), 2 + drawn);
 
     // A present during a skipped tick is dropped.
-    while !matches!(tick(), Drawing::Skipped { .. }) {
+    while !matches!(tick(), Drawing::Skipped) {
         present(&dev).unwrap();
     }
     let before = shown_presents(&dev);
@@ -947,7 +945,7 @@ fn frame_spacing_after_leaving_dxgi() {
     show_first_frame(&dev);
     assert_eq!(tick(), drawn(1));
     present(&dev).unwrap();
-    assert_eq!(tick(), skipped(1));
+    assert_eq!(tick(), Drawing::Skipped);
     TARGETS.refuse_next(1);
     reset(&dev, LARGER_FB).unwrap();
     assert_eq!(rung(&dev), Some(Rung::D3d9(Chain::FlipEx)));
@@ -964,8 +962,7 @@ fn forced_draw_for_photo() {
     POINTER.store(OBJECT.as_ptr().expose_provenance(), Ordering::Relaxed);
 
     let captures = CaptureQueue {
-        object: unsafe { GameAddr::new((&raw const POINTER).expose_provenance().wrapping_sub(host_slide())) },
-        first: 0,
+        first: unsafe { ObjectField::new(static_va(&POINTER), 0) },
         slots: 1,
     };
     let game = Game::boot_with(DisplayMode::Borderless, UNLINKED, Some(captures), |config| {
@@ -977,7 +974,7 @@ fn forced_draw_for_photo() {
     assert_eq!(tick(), drawn(1));
     present(&dev).unwrap();
 
-    assert_eq!(tick(), skipped(1));
+    assert_eq!(tick(), Drawing::Skipped);
     OBJECT[0].store(0x1e, Ordering::Relaxed);
     assert!(test_read_draws());
 
@@ -1024,11 +1021,11 @@ fn ticks_with_drawing_interval() {
         planned,
         [
             (drawn(1), 1),
-            (skipped(1), 0),
-            (skipped(2), 0),
+            (Drawing::Skipped, 0),
+            (Drawing::Skipped, 0),
             (drawn(3), 1),
-            (skipped(1), 0),
-            (skipped(2), 0),
+            (Drawing::Skipped, 0),
+            (Drawing::Skipped, 0),
             (drawn(3), 1),
         ]
     );
@@ -1095,10 +1092,10 @@ fn follow_after_dropped_present() {
     assert_eq!(tick(), drawn(1));
     present(&dev).unwrap();
     game.resize(TALLER_CLIENT);
-    assert_eq!(tick(), skipped(1));
+    assert_eq!(tick(), Drawing::Skipped);
     present(&dev).unwrap();
     assert_eq!(swap_chain(&dev), CLIENT);
-    assert_eq!(tick(), skipped(2));
+    assert_eq!(tick(), Drawing::Skipped);
     assert_eq!(tick(), drawn(3));
     present(&dev).unwrap();
     assert_eq!(swap_chain(&dev), TALLER_CLIENT);
