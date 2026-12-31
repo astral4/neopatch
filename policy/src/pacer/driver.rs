@@ -18,7 +18,7 @@ pub trait Env {
     /// Waits until the clock reaches `deadline`. Returns the first clock value at or after `deadline`.
     fn sleep_until(&mut self, deadline: i64) -> i64;
 
-    /// Shows the frame in flight if there is one and its drawing is done. Returns whether one is still in flight.
+    /// Shows the frame in flight if there is one and it is ready to be shown. Returns whether one is still in flight.
     /// This is called at each pacing point, and again while the point's deadline is ahead and a frame is in flight.
     fn poll_in_flight(&mut self) -> bool;
 
@@ -110,7 +110,7 @@ fn enter(env: &mut impl Env, inner: DriverCall) -> bool {
     }
 }
 
-/// Process one pacing point, then its wait. The frame in flight is shown once its drawing is done.
+/// Process one pacing point, then its wait. The frame in flight is shown once it is ready.
 fn pace(env: &mut impl Env) {
     let deadline = point(env);
     while env.poll_in_flight() && deadline.is_some_and(|deadline| env.now() < deadline) {

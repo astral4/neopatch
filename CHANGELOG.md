@@ -8,6 +8,7 @@ All notable changes to neopatch will be documented in this file.
 
 - When a window is too large and at most one of `[window] width` and `[window] height` is set, the window is now scaled down to the largest size in the game's own aspect ratio.
 - Touhou 10 through Touhou 20 now keep the display mode and resolution saved in their own configuration. Previously, these were overwritten with `[display] mode` and `resolution`.
+- In the `Windowed` and `Borderless` display modes on Windows, the game no longer slows down when the system falls behind on showing frames. Frames that cannot be shown in time are now skipped instead.
 
 ### Fixed
 

@@ -187,7 +187,7 @@ fn create_presented(
         planned.fb.get(),
         attempt.pp.BackBufferFormat,
     ) {
-        Ok(presenter) => Ok((dev, Output::Dxgi { presenter, dummy })),
+        Ok(presenter) => Ok((dev, Output::Dxgi { presenter: Box::new(presenter), dummy })),
         Err(failure) => {
             failure.log(PRESENTER_FAILED);
             abandon(dev, Output::Lost { dummy: Some(dummy) });
@@ -459,7 +459,7 @@ pub(in crate::d3d9) unsafe extern "system" fn device_reset(
                         unreachable!("the ladder only has the DXGI rung for a kept presenter");
                     };
                     unsafe { reset_ex(dev, &mut attempt.pp) }?;
-                    // The shared texture must have the size of the new framebuffer.
+                    // The shared textures must have the size of the new framebuffer.
                     presenter
                         .relink(dev, planned.fb.get(), attempt.pp.BackBufferFormat)
                         .map_err(|failure| {

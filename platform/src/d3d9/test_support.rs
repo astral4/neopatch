@@ -50,7 +50,7 @@ pub(super) fn pattern(size: Size) -> Vec<u32> {
         .collect()
 }
 
-/// A failure that a test injects into calls to Direct3D.
+/// An answer that a test injects into calls to Direct3D.
 pub(super) struct Refusal {
     /// Number of calls left to refuse.
     left: AtomicU32,
@@ -72,7 +72,7 @@ impl Refusal {
         self.refuse_next(if refused { u32::MAX } else { 0 });
     }
 
-    /// Called before each of the calls. Returns the error if this one is refused.
+    /// Called before each of the calls. Returns the injected answer as an error if this one is refused.
     pub(super) fn check(&self) -> Result<(), HRESULT> {
         let left = self
             .left

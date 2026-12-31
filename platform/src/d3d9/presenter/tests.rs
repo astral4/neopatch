@@ -59,11 +59,10 @@ fn scaler_drawing_and_present() {
     let picture = bench.picture(&source);
     check_picture(&source, |p| bench.draw(&picture, p));
 
-    let scaler = &bench.scaler;
-    scaler.mark_read();
-    assert_eq!(scaler.wait_read(), Ok(()));
+    let scaler = &mut bench.scaler;
     let presented = scaler.present();
     assert!(presented.is_ok(), "{presented:?}");
+    while !scaler.read_done().unwrap() {}
 }
 
 #[test]
@@ -93,7 +92,7 @@ fn bridge_copy_and_wait() {
     // The unused byte of each pixel may differ.
     let rt = owned_target(&dev, fb, D3DFMT_X8R8G8B8, &source);
     target.copy(&dev, &rt).unwrap();
-    assert_eq!(target.wait(), Ok(()));
+    target.wait().unwrap();
     assert_eq!(target.done(), Ok(true));
     let copied = read_target(&dev, target.surface(), fb);
     let rgb = |pixels: &[_]| pixels.iter().map(|p| p & 0x00ff_ffff).collect::<Vec<_>>();
@@ -102,7 +101,7 @@ fn bridge_copy_and_wait() {
     // Widening 5 bits of red to 8 may not give full red on every driver.
     let rt = owned_target(&dev, fb, D3DFMT_R5G6B5, &vec![0xf800u16; (fb.w * fb.h) as usize]);
     target.copy(&dev, &rt).unwrap();
-    assert_eq!(target.wait(), Ok(()));
+    target.wait().unwrap();
     for pixel in read_target(&dev, target.surface(), fb) {
         assert!(
             pixel & 0x00ff_ffff >= 0x00f8_0000 && pixel.trailing_zeros() >= 16,

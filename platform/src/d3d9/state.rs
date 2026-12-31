@@ -67,7 +67,10 @@ pub(super) enum Output {
     D3d9(Chain),
     /// The presenter's swap chain on the game's window. Direct3D 9's own swap chain is a dummy on the hidden window.
     /// The presenter also holds the frame in flight.
-    Dxgi { presenter: Presenter, dummy: DummyWindow },
+    Dxgi {
+        presenter: Box<Presenter>,
+        dummy: DummyWindow,
+    },
     /// Nothing. Every shown present returns `D3DERR_DEVICELOST` until the game successfully resets the device.
     /// This is the state after a failed reset and after the presenter failed and Direct3D 9 could not take the window.
     /// The hidden window is kept as long as Direct3D 9's swap chain is on it.
@@ -244,10 +247,19 @@ impl DeviceState {
         self.output.as_ref().unwrap()
     }
 
-    /// Sends the frame in the owned target to the presenter.
+    /// Waits until the GPU has drawn the frame in flight. Returns the presenter's failure on error.
+    pub(super) fn wait_drawn(&mut self) -> Result<(), Failure> {
+        if let Some(Output::Dxgi { presenter, .. }) = &mut self.output
+            && let Some(waited) = presenter.wait_drawn()?
+            && let Some(interval) = &mut self.presents.interval
+        {
+            interval.blocked.add(waited);
+        }
+        Ok(())
+    }
+
+    /// Sends the frame in the owned target to the presenter. It replaces a frame that is still in flight, which is then skipped.
     /// Returns whether the frame was sent, which is `false` if there is no presenter. Returns the presenter's failure on error.
-    ///
-    /// This is the only use of the output while the state is borrowed.
     pub(super) fn send(&mut self, dev: &IDirect3DDevice9Ex) -> Result<bool, Failure> {
         let Some(Output::Dxgi { presenter, .. }) = &mut self.output else {
             return Ok(false);
@@ -256,18 +268,18 @@ impl DeviceState {
             .owned
             .as_ref()
             .expect("the DXGI rung is refused without owned targets");
-        let presents = &mut self.presents;
-        presenter.send(dev, &owned.rt, |read_wait| {
-            if let Some(interval) = &mut presents.interval {
-                interval.read_wait.add(read_wait);
-            }
-            ShownFrame {
-                number: presents.shown,
-                blit_ok: true,
-                rung: Rung::Dxgi,
-                sent_at: Some(now()),
-            }
-        })?;
+        let frame = ShownFrame {
+            number: self.presents.shown,
+            blit_ok: true,
+            rung: Rung::Dxgi,
+            sent_at: Some(now()),
+        };
+        let replaced = presenter.send(dev, &owned.rt, frame)?;
+        if replaced.is_some()
+            && let Some(interval) = &mut self.presents.interval
+        {
+            interval.skipped += 1;
+        }
         Ok(true)
     }
 
@@ -298,7 +310,7 @@ pub(super) struct ShownFrame {
 #[derive(Default)]
 pub(super) struct Presents {
     /// Number of presents let through by the gate, including ones on a lost device, ones whose present call failed,
-    /// and ones whose frame is still in flight.
+    /// and ones whose frame is still in flight or was skipped.
     pub(super) shown: u64,
     /// The current statistics interval. `None` before the run's first present.
     pub(super) interval: Option<Interval>,
@@ -318,18 +330,18 @@ pub(super) struct Interval {
     pub(super) since: i64,
     /// The last present in the interval. If there are none yet, then this is the one before it.
     pub(super) last: EndedPresent,
-    /// Durations of present calls. Frames dropped while in flight have none.
+    /// Durations of present calls. Frames skipped or dropped while in flight have none.
     pub(super) time: Tally,
     /// Time from the end of each present call to the end of the next one.
     pub(super) gap: Tally,
-    /// Time from each present to the call that showed its frame on the DXGI rung. This is mostly the GPU's work on the game's drawing.
+    /// Time from each present to the call that showed its frame on the DXGI rung. This is mostly the GPU's work on the game's drawing
+    /// unless Direct3D 11 takes longer to be done with the frame before it.
     pub(super) flight_time: Tally,
-    /// Time that presents were blocked by the previous frame, which was still in flight. There are none while the GPU
-    /// and the game keep up, since each frame is shown during the next pacing point's wait. However, a late pacing point
-    /// does not wait and only checks the frame once, so the next present may be blocked even on a fast GPU.
+    /// Time that presents waited for the GPU to draw the previous frame. Presents that found it drawn have none.
     pub(super) blocked: Tally,
-    /// Time that presents on the DXGI rung waited for Direct3D 11 to finish reading the shared texture before copying into it.
-    pub(super) read_wait: Tally,
+    /// Number of frames that were replaced in flight because Direct3D 11 was not done with the last shown frame by the next present.
+    /// Frames dropped for other reasons (e.g. a reset) are not counted.
+    pub(super) skipped: u32,
 }
 
 /// A present call that has returned.

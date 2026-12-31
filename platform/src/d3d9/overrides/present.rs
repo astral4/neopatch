@@ -6,8 +6,8 @@
 //! - The owned target's frame is then either drawn into Direct3D 9's own swap chain (see [`blit`]) and presented,
 //!   or sent to the presenter (see [`send_to_presenter`]). The game's bindings and state are left unchanged.
 //! - A frame sent to the presenter is in flight until its drawing is done and it is shown. The pacer checks on it at each pacing point
-//!   and while waiting for the next tick (see [`poll_in_flight`]). The next present waits for it if needed.
-//!   This way, the game's next tick does not have to wait for the GPU.
+//!   and while waiting for the next tick (see [`poll_in_flight`]). The next present waits for its drawing if needed, then shows it,
+//!   or skips it if the presenter is still busy with an earlier frame. This way, the game's next tick does not have to wait for the GPU.
 //! - If the presenter fails, then the window is given back to Direct3D 9 (see [`demote`]). A present that finds the failure
 //!   still shows its frame, through Direct3D 9.
 
@@ -139,6 +139,7 @@ unsafe fn present_d3d9(tok: &mut MainToken, dev: &IDirect3DDevice9Ex, state: &Ma
 }
 
 /// Shows the previous frame if it is still in flight, waiting for its drawing if needed, then sends this frame to the presenter.
+/// If the presenter was not ready for the previous frame, then this frame replaces it.
 /// There is at most one frame in flight, so the game stays at most one frame ahead of the GPU.
 ///
 /// On success, returns whether the frame was sent; this is `false` if the device is not on the DXGI rung.
@@ -149,7 +150,8 @@ unsafe fn send_to_presenter(
     this: *mut c_void,
     state: &MainRefCell<DeviceState>,
 ) -> Result<bool, Failure> {
-    show_in_flight(tok, state, true)?;
+    state.borrow_mut(tok).wait_drawn()?;
+    show_in_flight(tok, state)?;
     let sent = state.borrow_mut(tok).send(dev)?;
     if sent {
         // SAFETY: `this` is a live wrapper, which clears the slot when it is dropped. See `clear_sender`.
@@ -158,15 +160,14 @@ unsafe fn send_to_presenter(
     Ok(sent)
 }
 
-/// Shows the frame in flight if its drawing is done. If `wait` is `true`, then this waits for the drawing to finish.
+/// Shows the frame in flight if its drawing is done and the presenter is ready for it.
 /// Returns whether a frame is still in flight on success. Returns the presenter's failure on error.
 ///
 /// If the presenter fails, then the frame never appears on the screen but still counts as shown, like for a failed `PresentEx`.
-fn show_in_flight(tok: &mut MainToken, state: &MainRefCell<DeviceState>, wait: bool) -> Result<bool, Failure> {
+fn show_in_flight(tok: &mut MainToken, state: &MainRefCell<DeviceState>) -> Result<bool, Failure> {
     let presentation = state.borrow(tok).settled.presentation;
-    let wait_began = wait.then(now);
     let landed = Output::change(tok, state, |output| match output {
-        Output::Dxgi { presenter, .. } => presenter.land(&presentation, wait),
+        Output::Dxgi { presenter, .. } => presenter.land(&presentation),
         Output::D3d9(_) | Output::Lost { .. } => Ok(Landed::Nothing),
     })
     .transpose()?;
@@ -174,15 +175,7 @@ fn show_in_flight(tok: &mut MainToken, state: &MainRefCell<DeviceState>, wait: b
         None | Some(Landed::Nothing) => Ok(false),
         Some(Landed::NotYet) => Ok(true),
         Some(Landed::Shown(present)) => {
-            let mut st = state.borrow_mut(tok);
-            if let Some(wait_began) = wait_began
-                && present.code.is_ok()
-                && let Some(interval) = &mut st.presents.interval
-            {
-                // This must be added before `end`, which may finish the interval.
-                interval.blocked.add(present.ended - wait_began);
-            }
-            st.presents.end(present);
+            state.borrow_mut(tok).presents.end(present);
             Failure::at("present", present.code.map(|| false))
         }
     }
@@ -192,7 +185,7 @@ fn show_in_flight(tok: &mut MainToken, state: &MainRefCell<DeviceState>, wait: b
 /// The slot does not hold a reference, so the game's last release still frees the device.
 static LAST_SENDER: WeakSlot<DeviceWrapper> = WeakSlot::new();
 
-/// Shows the frame in flight if its drawing is done. Returns whether one is still in flight.
+/// Shows the frame in flight if its drawing is done and the presenter is ready for it. Returns whether one is still in flight.
 ///
 /// If the presenter fails, then the device is demoted without telling the game.
 /// If that fails too, then the game's next shown present reports a lost device.
@@ -202,7 +195,7 @@ pub(crate) fn poll_in_flight(tok: &mut MainToken) -> bool {
         return false;
     };
     let state = sender.state().expect("a device that sent a frame is planned");
-    show_in_flight(tok, state, false).unwrap_or_else(|failure| {
+    show_in_flight(tok, state).unwrap_or_else(|failure| {
         // SAFETY: `sender` is a reference to the wrapper.
         unsafe { demote(tok, real_device(sender.as_ptr()), state, failure) };
         false
@@ -360,7 +353,7 @@ fn follow_through_dxgi(
     state: &MainRefCell<DeviceState>,
     client: NonEmptySize,
 ) -> Result<(), Failure> {
-    // The resize does not affect a frame in flight, which is in the shared texture instead of the swap chain's buffers.
+    // The resize does not affect a frame in flight, which is in a shared texture instead of the swap chain's buffers.
     let before = now();
     if Output::change(tok, state, |output| match output {
         Output::Dxgi { presenter, .. } => Some(presenter.resize(client)),
@@ -525,7 +518,7 @@ impl Interval {
             gap: Tally::default(),
             flight_time: Tally::default(),
             blocked: Tally::default(),
-            read_wait: Tally::default(),
+            skipped: 0,
         }
     }
 
@@ -538,7 +531,7 @@ impl Interval {
             gap,
             flight_time,
             blocked,
-            read_wait,
+            skipped,
         } = self;
         // A run is on one rung, so either all of its frames were sent to the presenter or none were.
         let sent = flight_time.count() > 0;
@@ -561,8 +554,7 @@ impl Interval {
             blocked = sent.then(|| blocked.count()),
             blocked_mean_ms = sent.then(|| display(Millis(blocked.mean()))),
             blocked_max_ms = sent.then(|| display(Millis(blocked.max()))),
-            read_wait_mean_ms = sent.then(|| display(Millis(read_wait.mean()))),
-            read_wait_max_ms = sent.then(|| display(Millis(read_wait.max()))),
+            skipped = sent.then_some(skipped),
         );
     }
 }

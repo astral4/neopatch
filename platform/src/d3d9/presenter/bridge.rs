@@ -1,17 +1,18 @@
-//! The bridge that carries frames from Direct3D 9 to Direct3D 11. This is a framebuffer-sized render-target texture
+//! The bridges that carry frames from Direct3D 9 to Direct3D 11. Each is a framebuffer-sized render-target texture
 //! that Direct3D 9Ex creates with a shared handle and Direct3D 11 opens. See [`Bridge`].
 //!
 //! Direct3D 9Ex shares surfaces without a lock and leaves synchronization to the application.
-//! So, we wait for each device on the CPU with an event query, which is done once everything issued before it is done.
-//! Direct3D 9 must be done before Direct3D 11 reads the texture, and Direct3D 11 must be done before Direct3D 9 writes it again.
+//! So, we check each device on the CPU with an event query, which is done once everything issued before it is done.
+//! Direct3D 9 must be done before Direct3D 11 reads a texture, and Direct3D 11 must be done before Direct3D 9 writes one again.
 //!
-//! The copy does not wait for Direct3D 9; its query is checked later without holding up the game.
-//! Most checks flush because an answer and a lost device's error are only guaranteed for checks that do.
-//! However, the wait in the game's next present starts without flushing because the game has drawn its next frame by then,
-//! and a flush would send that drawing to the GPU ahead of Direct3D 11's read of this frame.
+//! The copy does not wait for Direct3D 9; its query is checked later without holding up the game. These checks flush because an answer
+//! and a lost device's error are only guaranteed for checks that do. However, the wait in the game's next present starts without flushing
+//! because the game has drawn its next frame by then, and a flush would send that drawing to the GPU ahead of Direct3D 11's
+//! read of this frame. Checks of Direct3D 11 also start without flushing because its present has already flushed.
 //!
-//! A wait lasts until the device answers or the time limit is reached. As with Direct3D 9's own present, the game slows down
-//! instead of showing an unfinished frame. A lost or removed device answers with an error, which ends the wait and the presenter.
+//! Only Direct3D 9 is waited for. As with Direct3D 9's own present, the game slows down instead of getting further ahead of the GPU.
+//! A lost or removed device answers with an error, and a device that does not answer within the time limit counts as failed.
+//! Both end the presenter.
 
 use super::query::{QueryPoll, query_done};
 use super::scaler::Gpu;
@@ -37,7 +38,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
 use windows::core::{HRESULT, Interface as _, Result as WinResult};
 
 #[cfg(test)]
-use super::test_hooks::answer_of_direct3d_9;
+use super::test_hooks::{COPIES, answer_of_direct3d_9};
 #[cfg(test)]
 use super::test_level;
 #[cfg(test)]
@@ -122,6 +123,9 @@ impl Target9 {
     /// Copies the frame in `rt` into the texture, converting the format if needed.
     /// This sends the game's drawing and the copy to the GPU without waiting for them.
     pub(super) fn copy(&self, dev: &IDirect3DDevice9Ex, rt: &IDirect3DSurface9) -> WinResult<()> {
+        #[cfg(test)]
+        COPIES.check()?;
+
         let copied = unsafe { dev.StretchRect(rt, null(), &self.surface, null(), D3DTEXF_NONE) };
         _ = unsafe { self.done.Issue(D3DISSUE_END) };
         _ = self.get_data(true);
@@ -134,18 +138,23 @@ impl Target9 {
         query_done(self.get_data(true))
     }
 
-    /// Waits until Direct3D 9 is done with the last copy and everything before it.
-    /// Returns an error if the device failed or the time limit is reached.
+    /// Waits until Direct3D 9 is done with the last copy and everything before it. Returns the number of clock ticks spent waiting,
+    /// or `None` if it was already done. Returns an error if the device failed or the time limit is reached.
     ///
     /// This is called after the game has drawn its next frame. There is no flush at first, which keeps that drawing off the GPU
     /// until Direct3D 11 has read this frame.
-    pub(super) fn wait(&self) -> Result<(), HRESULT> {
-        let mut poll = QueryPoll::new(now());
-        while !poll.check(now(), |flush| self.get_data(flush))? {
+    pub(super) fn wait(&self) -> Result<Option<i64>, HRESULT> {
+        let began = now();
+        let mut poll = QueryPoll::new(began);
+        let mut done = || poll.check(now(), |flush| self.get_data(flush));
+        if done()? {
+            return Ok(None);
+        }
+        while !done()? {
             // We spin because waits are short and a sleep's granularity is a large part of a tick.
             spin_loop();
         }
-        Ok(())
+        Ok(Some(now() - began))
     }
 
     /// The answer of the last copy's query.

@@ -9,11 +9,11 @@ use super::overrides::test_hooks::{
     D3DERR_OUTOFVIDEOMEMORY, DEPTH, FLIP_MODEL, PLAN, RESETS, TARGETS, others_at_abandon,
 };
 use super::presenter::Presenter;
-use super::presenter::test_hooks::{PRESENTS, QUERIES, RESIZES};
+use super::presenter::test_hooks::{COPIES, DRAWING, PRESENTS, QUERIES, READS, RESIZES};
 use super::presenter::test_level::{AS_ON_WINDOWS, AS_SHIPPED, UNLINKED, set as set_test_level};
 use super::scale_pass::test_hooks::{DRAWS, SHADERS};
 use super::state::{Chain, DeviceState, Interval, Rung};
-use super::test_support::{direct3d, game_window, hostile, unchanged_by};
+use super::test_support::{direct3d, game_window, hostile, read_target, unchanged_by};
 use super::wrapper::{DeviceWrapper, new_d3d9, real_device};
 use crate::clock::{clock_ticks, frequency, now};
 use crate::com::Wrapper as _;
@@ -406,12 +406,15 @@ fn frame_in_flight_shown_by_pacer_or_next_present() {
         // A run's first present is not part of the first statistics interval.
         assert_eq!((interval(st).time.count(), interval(st).blocked.count()), (0, 0));
         assert!(st.presents.flip_shown);
+        // The second frame would be skipped if the first one were still being read.
+        st.output().presenter().unwrap().wait_read();
     });
 
     present(&dev).unwrap();
     state(&dev, |st| {
         assert_eq!(in_flight(st), Some(2));
     });
+    DRAWING.refuse_next(2);
     present(&dev).unwrap();
     state(&dev, |st| {
         assert_eq!(st.presents.shown, 3);
@@ -420,12 +423,65 @@ fn frame_in_flight_shown_by_pacer_or_next_present() {
         assert_eq!(interval(st).blocked.count(), 1);
         assert!(interval(st).time.count() >= 1);
         assert!(interval(st).flight_time.count() >= 1);
-        assert_eq!(interval(st).read_wait.count(), 2);
     });
     assert!(flight_ends(&dev));
     state(&dev, |st| {
         assert_eq!((interval(st).time.count(), interval(st).flight_time.count()), (2, 2));
-        assert_eq!(interval(st).blocked.count(), 1);
+        assert_eq!((interval(st).blocked.count(), interval(st).skipped), (1, 0));
+    });
+}
+
+#[test]
+fn frames_during_long_read() {
+    const COLORS: [u32; 3] = [0x00ff_0000, 0x0000_ff00, 0x0000_00ff];
+
+    let game = Game::boot(DisplayMode::Borderless, UNLINKED);
+    let dev = game.create_device();
+    let present_color = |color| {
+        let surface = unsafe { dev.GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO) }.unwrap();
+        unsafe { dev.ColorFill(&surface, null(), color) }.unwrap();
+        present(&dev).unwrap();
+    };
+    // The colors in the presenter's textures. The first texture is the one that holds the frame in flight or takes the next one.
+    let shared_colors = || {
+        let real = unsafe { real_device(dev.as_raw()) };
+        state(&dev, |st| {
+            let surfaces = st.output().presenter().unwrap().surfaces();
+            surfaces.map(|surface| read_target(real, surface, FB)[0] & 0x00ff_ffff)
+        })
+    };
+    let flying = || state(&dev, in_flight);
+
+    present_color(COLORS[0]);
+    assert!(flight_ends(&dev));
+    assert_eq!(shared_colors()[1], COLORS[0]);
+
+    READS.set(true);
+    present_color(COLORS[1]);
+    for _ in 0..3 {
+        tick();
+        assert_eq!(flying(), Some(2));
+    }
+    assert_eq!(shared_colors(), [COLORS[1], COLORS[0]]);
+
+    // The next present skips the frame instead of waiting. The texture being read is left alone.
+    let began = now();
+    present_color(COLORS[2]);
+    assert!(now() - began < frequency().get());
+    assert_eq!(flying(), Some(3));
+    assert_eq!(shared_colors(), [COLORS[2], COLORS[0]]);
+    state(&dev, |st| {
+        assert_eq!((interval(st).time.count(), interval(st).blocked.count()), (0, 0));
+        assert_eq!(interval(st).skipped, 1);
+    });
+
+    READS.set(false);
+    assert!(flight_ends(&dev));
+    assert_eq!(shared_colors(), [COLORS[0], COLORS[2]]);
+    state(&dev, |st| {
+        assert_eq!(interval(st).last.frame.number, 3);
+        assert_eq!((interval(st).skipped, interval(st).time.count()), (1, 1));
+        assert_eq!(st.output().rung(), Some(Rung::Dxgi));
     });
 }
 
@@ -683,6 +739,11 @@ fn refused_present_at_present() {
 #[test]
 fn refused_present_at_pacing_point() {
     check_presenter_failure(|_| PRESENTS.set(true), false);
+}
+
+#[test]
+fn refused_copy() {
+    check_presenter_failure(|_| COPIES.set(true), true);
 }
 
 #[test]

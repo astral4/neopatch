@@ -10,21 +10,22 @@
 //! The game keeps its Direct3D 9Ex device and its lockable owned target. Behind them:
 //!
 //! - Direct3D 9's swap chain is a dummy on a hidden window that is never presented to. See [`dummy_window`].
-//! - Each frame is copied into a framebuffer-sized texture shared with Direct3D 11. See [`bridge`].
+//! - Each frame is copied into one of two framebuffer-sized textures shared with Direct3D 11. See [`bridge`].
 //! - Direct3D 11 draws the texture into the DXGI swap chain's back buffer and presents it. See [`scaler`].
 //!
-//! Direct3D 11 can only read the texture once Direct3D 9 has drawn the frame. Waiting for this in the present would add
+//! Direct3D 11 can only read a texture once Direct3D 9 has drawn the frame. Waiting for this in the present would add
 //! the GPU's time to every tick. Instead, a present only sends its frame. The frame is in flight until Direct3D 9 is done with it
 //! and it is shown. The pacer checks for this at every pacing point and while it waits for the next tick.
-//! The next present with a frame to send waits for whatever is left.
+//! At most one frame is in flight, so the next present with a frame to send waits for Direct3D 9 if needed.
 //!
 //! - If the GPU keeps up, then frames appear as early as if the present had waited.
 //! - If not, then ticks overlap the GPU's work on the previous frame, so the game only slows down if the GPU alone cannot keep the rate.
 //! - A frame not drawn by the end of its tick's wait is shown at the next check. The previous frame stays on the screen
 //!   during a long tick (e.g. a stage load).
 //!
-//! There is one shared texture, so at most one frame is in flight. The game draws the next frame into its render target in the meantime.
-//! Only the copy needs the texture to be free, so it waits for Direct3D 11 to finish reading the last frame.
+//! Direct3D 11 can fall behind even if the GPU keeps up, since its drawing waits for the system to release a buffer of the swap chain.
+//! The game never waits for this. A frame is only shown once Direct3D 11 is done reading the last one, so little is ever queued.
+//! If that takes until the next present, then the frame in flight is skipped in favor of the present's newer frame.
 
 mod bridge;
 mod dummy_window;
@@ -42,6 +43,7 @@ use crate::clock::now;
 use crate::d3d9::device_window::DeviceWindow;
 use crate::system::wine_version;
 use neopatch_policy::display::{NonEmptySize, Presentation, Size};
+use std::mem::swap;
 use tracing::info;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct3D9::{D3DFORMAT, IDirect3D9Ex, IDirect3DDevice9Ex, IDirect3DSurface9};
@@ -103,37 +105,36 @@ fn window_for(window: DeviceWindow) -> Result<HWND, Failure> {
 // before anything on that side is dropped.
 pub(super) struct Presenter {
     scaler: Scaler,
-    bridge: Bridge,
+    /// Holds the frame in flight or takes the next one. Only Direct3D 9 uses this bridge.
+    next: Bridge,
+    /// Holds the last shown frame, if any. Only Direct3D 11 uses this bridge, and it may still be reading the frame.
+    shown: Bridge,
     /// The window that the swap chain is on.
     hwnd: HWND,
-    turn: Turn,
+    /// The frame in flight. A presenter dropped with a frame in flight never shows it.
+    in_flight: Option<InFlight>,
 }
 
-/// Which device may use the shared texture. Direct3D 9 only writes the texture while it is free,
-/// and Direct3D 11 only reads it once Direct3D 9 is done writing. A presenter dropped with a frame in flight never shows it.
-enum Turn {
-    /// Nothing is pending on the texture, so a frame can be sent.
-    Free,
-    /// This frame is in flight; i.e. its copy was sent to Direct3D 9, which may not be done yet.
-    Flight(ShownFrame),
-    /// Direct3D 11 may still be reading the last frame. The next frame's copy waits for this.
-    Read,
+/// A frame in flight; i.e. its copy was sent to Direct3D 9, and it has not been shown.
+struct InFlight {
+    frame: ShownFrame,
+    /// Whether Direct3D 9 is done with the frame, which then only waits for Direct3D 11 to be done with the last one.
+    drawn: bool,
 }
 
 /// The outcome of [`Presenter::land`].
 pub(super) enum Landed {
     /// No frame is in flight.
     Nothing,
-    /// Direct3D 9 is not done with the frame yet.
+    /// Direct3D 9 is not done with the frame yet, or Direct3D 11 is not done with the last one.
     NotYet,
-    /// Direct3D 9 was done with the frame, so Direct3D 11 drew it into the swap chain's back buffer and the swap chain was presented.
-    /// An error in the present's result means that the presenter has failed.
+    /// Direct3D 11 was ready for the frame, so it drew the frame into the swap chain's back buffer and the swap chain was presented.
     Shown(EndedPresent),
 }
 
 impl Presenter {
     /// Creates a presenter for `dev`, whose own swap chain is already the dummy. The DXGI swap chain is created with `size`.
-    /// The shared texture is for a framebuffer of `fb` and uses `format`.
+    /// The shared textures are for a framebuffer of `fb` and use `format`.
     pub(super) fn build(
         prospect: &Prospect,
         dev: &IDirect3DDevice9Ex,
@@ -142,9 +143,9 @@ impl Presenter {
         format: D3DFORMAT,
     ) -> Result<Self, Failure> {
         let gpu = Gpu::new(&prospect.system)?;
-        let bridge = Bridge::new(dev, &gpu, fb, format)?;
+        let [next, shown] = link(dev, &gpu, fb, format)?;
         let mut opened = D3D11_TEXTURE2D_DESC::default();
-        unsafe { bridge.picture.texture().GetDesc(&raw mut opened) };
+        unsafe { next.picture.texture().GetDesc(&raw mut opened) };
         let feature_level = unsafe { gpu.device().GetFeatureLevel() };
         let scaler = Scaler::new(gpu, prospect.hwnd, size)?;
         info!(
@@ -158,9 +159,10 @@ impl Presenter {
         );
         Ok(Self {
             scaler,
-            bridge,
+            next,
+            shown,
             hwnd: prospect.hwnd,
-            turn: Turn::Free,
+            in_flight: None,
         })
     }
 
@@ -182,70 +184,88 @@ impl Presenter {
     }
 
     /// Sends the frame in `rt`, the game's target on `dev`, to the GPU without waiting for it to be drawn.
-    /// The frame is then in flight until it is shown (see [`Self::land`]) or given up. The previous frame must no longer be in flight.
-    /// `frame` creates the frame's record from the number of clock ticks spent waiting for Direct3D 11's read of the previous frame.
+    /// The frame, whose record is `frame`, is then in flight until it is shown (see [`Self::land`]), replaced by the next one, or given up.
     ///
-    /// Returns an error if the wait or the copy failed, which means that the presenter has failed.
+    /// Returns the frame that this one replaced, which is never shown. Returns `Ok(None)` if no frame was in flight.
+    /// Returns an error if the copy failed, which means that the presenter has failed.
+    ///
+    /// # Panics
+    ///
+    /// Panics if there is a frame in flight that was not found to be drawn.
     pub(super) fn send(
         &mut self,
         dev: &IDirect3DDevice9Ex,
         rt: &IDirect3DSurface9,
-        frame: impl FnOnce(i64) -> ShownFrame,
-    ) -> Result<(), Failure> {
-        debug_assert!(!matches!(self.turn, Turn::Flight(_)), "one frame in flight at most");
-        let began = now();
-        // This comes before the copy, which sends this frame's drawing to the GPU and would queue it ahead of the read.
-        if matches!(self.turn, Turn::Read) {
-            Failure::at("wait_11", self.scaler.wait_read())?;
-            self.turn = Turn::Free;
-        }
-        let waited = now() - began;
-        Failure::at("copy", self.bridge.target.copy(dev, rt))?;
-        self.turn = Turn::Flight(frame(waited));
-        Ok(())
+        frame: ShownFrame,
+    ) -> Result<Option<ShownFrame>, Failure> {
+        assert!(
+            self.in_flight.as_ref().is_none_or(|f| f.drawn),
+            "the frame in flight was not waited for"
+        );
+        Failure::at("copy", self.next.target.copy(dev, rt))?;
+        let replaced = self.in_flight.replace(InFlight { frame, drawn: false });
+        Ok(replaced.map(|f| f.frame))
     }
 
-    /// Checks once whether Direct3D 9 is done with the frame in flight, or waits until it is if `wait` is set.
-    /// If it is done, then Direct3D 11 draws the frame into the back buffer according to `presentation`, and the swap chain is presented.
+    /// Waits until Direct3D 9 is done with the frame in flight. Returns the number of clock ticks spent waiting,
+    /// or `Ok(None)` if there was nothing to wait for. Returns an error if the device failed, which means that the presenter has failed.
+    pub(super) fn wait_drawn(&mut self) -> Result<Option<i64>, Failure> {
+        let Some(in_flight) = self.in_flight.as_mut().filter(|f| !f.drawn) else {
+            return Ok(None);
+        };
+        let waited = Failure::at("query_9", self.next.target.wait())?;
+        in_flight.drawn = true;
+        Ok(waited)
+    }
+
+    /// Shows the frame in flight if Direct3D 9 is done with it and Direct3D 11 is done with the last one. If so,
+    /// then Direct3D 11 draws it into the back buffer according to `presentation`, and the swap chain is presented. This does not wait.
     ///
-    /// Returns an error if the wait failed, which means that the presenter has failed and the frame is no longer in flight.
-    /// A failed present means the same, but it is returned in [`Landed::Shown`] since its frame still counts as shown.
-    pub(super) fn land(&mut self, presentation: &Presentation, wait: bool) -> Result<Landed, Failure> {
-        let Turn::Flight(frame) = self.turn else {
+    /// Checking on Direct3D 9 flushes it. Once the game has drawn its next frame, [`Self::wait_drawn`] must come first to avoid this.
+    ///
+    /// Returns an error if a device failed, which means that the presenter has failed. A failed present means the same,
+    /// but it is returned in [`Landed::Shown`] since its frame still counts as shown.
+    pub(super) fn land(&mut self, presentation: &Presentation) -> Result<Landed, Failure> {
+        let Some(in_flight) = &mut self.in_flight else {
             return Ok(Landed::Nothing);
         };
-        let done = if wait {
-            self.bridge.target.wait().map(|()| true)
-        } else {
-            self.bridge.target.done()
-        };
-        if matches!(done, Ok(false)) {
+        if !in_flight.drawn {
+            in_flight.drawn = Failure::at("query_9", self.next.target.done())?;
+        }
+        if !(in_flight.drawn && Failure::at("query_11", self.scaler.read_done())?) {
             return Ok(Landed::NotYet);
         }
-        self.turn = Turn::Free;
-        Failure::at("wait_9", done)?;
-        self.scaler.draw(&self.bridge.picture, presentation);
-        self.scaler.mark_read();
-        self.turn = Turn::Read;
+        let frame = in_flight.frame;
+        self.in_flight = None;
+        // Both devices are done with their bridge, so they trade them.
+        swap(&mut self.next, &mut self.shown);
+        self.scaler.draw(&self.shown.picture, presentation);
         let began = now();
         let code = self.scaler.present();
         Ok(Landed::Shown(EndedPresent { frame, code, began, ended: now() }))
     }
 
-    /// Gives up the frame in flight, if any. It is never shown. The texture becomes free since Direct3D 11 was not told to read it.
-    pub(super) fn give_up(&mut self) {
-        if matches!(self.turn, Turn::Flight(_)) {
-            self.turn = Turn::Free;
-        }
+    /// Gives up the frame in flight, if any. It is never shown.
+    pub(super) const fn give_up(&mut self) {
+        self.in_flight = None;
     }
 
     /// The number of the frame in flight.
     #[cfg(test)]
-    pub(super) const fn in_flight(&self) -> Option<u64> {
-        match self.turn {
-            Turn::Flight(frame) => Some(frame.number),
-            Turn::Free | Turn::Read => None,
-        }
+    pub(super) fn in_flight(&self) -> Option<u64> {
+        self.in_flight.as_ref().map(|f| f.frame.number)
+    }
+
+    /// Waits until Direct3D 11 is done reading the last shown frame.
+    #[cfg(test)]
+    pub(super) fn wait_read(&self) {
+        self.scaler.wait_read();
+    }
+
+    /// The surfaces that Direct3D 9 copies frames into: the one for the frame in flight or the next one, then the last shown frame's.
+    #[cfg(test)]
+    pub(super) fn surfaces(&self) -> [&IDirect3DSurface9; 2] {
+        [self.next.target.surface(), self.shown.target.surface()]
     }
 
     /// Resizes the swap chain to `size`, the window's new client area. If this fails, then the presenter can only be dropped.
@@ -253,15 +273,21 @@ impl Presenter {
         Failure::at("resize_buffers", self.scaler.resize(size))
     }
 
-    /// Recreates the bridge if a reset by the game changed the framebuffer's size (`fb`) or the shared format (`format`).
+    /// Recreates the bridges if a reset by the game changed the framebuffer's size (`fb`) or the shared format (`format`).
     pub(super) fn relink(&mut self, dev: &IDirect3DDevice9Ex, fb: Size, format: D3DFORMAT) -> Result<(), Failure> {
-        if self.bridge.target.matches(fb, format) {
+        if self.next.target.matches(fb, format) {
             return Ok(());
         }
-        self.bridge = Bridge::new(dev, self.scaler.gpu(), fb, format)?;
+        [self.next, self.shown] = link(dev, self.scaler.gpu(), fb, format)?;
         info!(kind = "presenter_relinked", shared = %fb, shared_format = format.0);
         Ok(())
     }
+}
+
+/// Creates the two bridges of a presenter. See [`Bridge::new`].
+fn link(dev: &IDirect3DDevice9Ex, gpu: &Gpu, fb: Size, format: D3DFORMAT) -> Result<[Bridge; 2], Failure> {
+    let bridge = || Bridge::new(dev, gpu, fb, format);
+    Ok([bridge()?, bridge()?])
 }
 
 /// How far tests take a presenter under Wine, whose Direct3D 9 cannot share surfaces. A test sets the level before it creates a device.
@@ -288,7 +314,7 @@ pub(super) mod test_level {
     }
 }
 
-/// Failures that a test injects into a presenter.
+/// Answers and failures that a test injects into a presenter.
 #[cfg(test)]
 pub(super) mod test_hooks {
     use crate::d3d9::failure::D3DERR_DEVICELOST;
@@ -299,14 +325,24 @@ pub(super) mod test_hooks {
 
     /// Refuses presents of a presenter's swap chain.
     pub(in crate::d3d9) static PRESENTS: Refusal = Refusal::new(DXGI_ERROR_INVALID_CALL);
+    /// Refuses copies of frames into a shared texture.
+    pub(in crate::d3d9) static COPIES: Refusal = Refusal::new(D3DERR_DEVICELOST);
     /// Refuses resizes of a presenter's swap chain.
     pub(in crate::d3d9) static RESIZES: Refusal = Refusal::new(DXGI_ERROR_INVALID_CALL);
     /// Makes Direct3D 9 answer queries as documented for a lost device:
     /// `D3DERR_DEVICELOST` if the query flushes, and `S_FALSE` (not done) otherwise.
     pub(in crate::d3d9) static QUERIES: Refusal = Refusal::new(D3DERR_DEVICELOST);
 
+    /// Makes Direct3D 9 answer that it is not done with the last copy.
+    pub(in crate::d3d9) static DRAWING: Refusal = Refusal::new(S_FALSE);
+    /// Makes Direct3D 11 answer that it is not done reading the last frame.
+    pub(in crate::d3d9) static READS: Refusal = Refusal::new(S_FALSE);
+
     /// The answer to a Direct3D 9 query. Returns `None` if the device should answer by itself.
     pub(super) fn answer_of_direct3d_9(flush: bool) -> Option<HRESULT> {
+        if let Err(not_yet) = DRAWING.check() {
+            return Some(not_yet);
+        }
         let lost = QUERIES.check().err()?;
         Some(if flush { lost } else { S_FALSE })
     }

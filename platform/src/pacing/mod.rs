@@ -9,7 +9,7 @@
 //! - The game's reads of its frameskip setting are rewritten to follow the pacer's plan for drawing ticks (see [`frameskip`]).
 //! - The pacer follows the game's replay state (see [`replay`]) and the refresh rate of the window's monitor.
 //! - With the DXGI presenter, a present only submits its frame. The frame is shown at a pacing point or during its wait,
-//!   once the GPU has drawn it.
+//!   once the GPU has drawn it and the presenter is ready for it.
 
 mod frameskip;
 mod replay;

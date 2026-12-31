@@ -14,7 +14,6 @@ use crate::fnptr::module_export;
 use crate::size_u32;
 use neopatch_policy::display::{NonEmptySize, Presentation, Sampling};
 use std::ffi::c_void;
-use std::hint::spin_loop;
 use std::ptr::null_mut;
 use windows::Win32::Foundation::{HMODULE, HWND};
 use windows::Win32::Graphics::Direct3D::{
@@ -23,12 +22,12 @@ use windows::Win32::Graphics::Direct3D::{
 };
 use windows::Win32::Graphics::Direct3D9::IDirect3D9Ex;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_CONSTANT_BUFFER, D3D11_BUFFER_DESC, D3D11_COMPARISON_NEVER, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-    D3D11_CULL_NONE, D3D11_FILL_SOLID, D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_FILTER_MIN_MAG_MIP_POINT,
-    D3D11_FLOAT32_MAX, D3D11_QUERY_DESC, D3D11_QUERY_EVENT, D3D11_RASTERIZER_DESC, D3D11_RENDER_TARGET_VIEW_DESC,
-    D3D11_RENDER_TARGET_VIEW_DESC_0, D3D11_RTV_DIMENSION_TEXTURE2D, D3D11_SAMPLER_DESC, D3D11_SDK_VERSION,
-    D3D11_TEX2D_RTV, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_USAGE_DEFAULT, D3D11_VIEWPORT, ID3D11Buffer, ID3D11Device,
-    ID3D11DeviceContext, ID3D11PixelShader, ID3D11Query, ID3D11RasterizerState, ID3D11RenderTargetView,
+    D3D11_ASYNC_GETDATA_DONOTFLUSH, D3D11_BIND_CONSTANT_BUFFER, D3D11_BUFFER_DESC, D3D11_COMPARISON_NEVER,
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CULL_NONE, D3D11_FILL_SOLID, D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+    D3D11_FILTER_MIN_MAG_MIP_POINT, D3D11_FLOAT32_MAX, D3D11_QUERY_DESC, D3D11_QUERY_EVENT, D3D11_RASTERIZER_DESC,
+    D3D11_RENDER_TARGET_VIEW_DESC, D3D11_RENDER_TARGET_VIEW_DESC_0, D3D11_RTV_DIMENSION_TEXTURE2D, D3D11_SAMPLER_DESC,
+    D3D11_SDK_VERSION, D3D11_TEX2D_RTV, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_USAGE_DEFAULT, D3D11_VIEWPORT, ID3D11Buffer,
+    ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader, ID3D11Query, ID3D11RasterizerState, ID3D11RenderTargetView,
     ID3D11SamplerState, ID3D11Texture2D, ID3D11VertexShader,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
@@ -46,7 +45,9 @@ use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, Lo
 use windows_sys::w;
 
 #[cfg(test)]
-use super::test_hooks::{PRESENTS, RESIZES};
+use super::query::query_done;
+#[cfg(test)]
+use super::test_hooks::{PRESENTS, READS, RESIZES};
 #[cfg(test)]
 use crate::d3d9::test_support::pixels_at;
 #[cfg(test)]
@@ -75,6 +76,12 @@ const PRESENT_FLAGS: DXGI_PRESENT = DXGI_PRESENT_ALLOW_TEARING;
 const CHAIN_FLAGS: DXGI_SWAP_CHAIN_FLAG = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
 const CHAIN_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
 const CHAIN_SRGB_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+
+/// The number of buffers for the swap chain. With 2, drawing a frame would have to wait whenever the system is late to replace the last one.
+const BUFFERS: u32 = 3;
+
+/// The number of presented frames that may wait to be shown before a present blocks.
+const QUEUED_FRAMES: u32 = 2;
 
 /// What a presenter needs from the system.
 pub(super) struct System {
@@ -288,12 +295,14 @@ pub(super) struct Scaler {
     size: NonEmptySize,
     /// The query for Direct3D 11's last read of a picture.
     read: ID3D11Query,
+    /// The checks of `read`. `None` before the first present.
+    reading: Option<QueryPoll>,
     drawing: Drawing,
     gpu: Gpu,
 }
 
 impl Scaler {
-    /// Creates a flip-model swap chain of `size` on `hwnd` that can tear, and the shaders and states for scaling pictures into it.
+    /// Creates a flip-model swap chain of `size` on `hwnd`, and the shaders and states for scaling pictures into it.
     /// DXGI is told to ignore Alt+Enter and the window's messages.
     pub(super) fn new(gpu: Gpu, hwnd: HWND, size: NonEmptySize) -> Result<Self, Failure> {
         let drawing = Drawing::new(&gpu.device)?;
@@ -311,7 +320,7 @@ impl Scaler {
             Format: CHAIN_FORMAT,
             SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
             BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-            BufferCount: 2,
+            BufferCount: BUFFERS,
             Scaling: DXGI_SCALING_STRETCH,
             SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
             AlphaMode: DXGI_ALPHA_MODE_IGNORE,
@@ -327,7 +336,7 @@ impl Scaler {
             factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER | DXGI_MWA_NO_WINDOW_CHANGES)
         });
         note_failure("SetMaximumFrameLatency", unsafe {
-            dxgi_device.SetMaximumFrameLatency(1)
+            dxgi_device.SetMaximumFrameLatency(QUEUED_FRAMES)
         });
         note_failure("SetGPUThreadPriority", unsafe {
             dxgi_device.SetGPUThreadPriority(GPU_THREAD_PRIORITY)
@@ -336,7 +345,15 @@ impl Scaler {
         // If this fails, then the swap chain is released before `gpu`, which flushes.
         let back = Failure::at("back_buffer", Back::new(&gpu.device, &chain))?;
 
-        Ok(Self { back: Some(back), chain, size, read, drawing, gpu })
+        Ok(Self {
+            back: Some(back),
+            chain,
+            size,
+            read,
+            reading: None,
+            drawing,
+            gpu,
+        })
     }
 
     pub(super) const fn gpu(&self) -> &Gpu {
@@ -396,26 +413,26 @@ impl Scaler {
         }
     }
 
-    /// Marks everything sent to Direct3D 11 so far for [`Self::wait_read`]. The last item should be the read of the shared texture.
-    pub(super) fn mark_read(&self) {
-        unsafe { self.gpu.context.End(&self.read) };
-    }
-
-    /// Waits until Direct3D 11 is done with everything up to the last mark (see [`Self::mark_read`]).
+    /// Checks once whether Direct3D 11 is done with everything drawn before the last present, including the read of the picture.
     /// Returns an error if the device failed or the time limit is reached.
-    pub(super) fn wait_read(&self) -> Result<(), HRESULT> {
-        let (read, context) = (&self.read, &self.gpu.context);
-        // Every check flushes. This uses the vtable because the binding's method does not distinguish `S_FALSE` from other successes.
-        let answer = || unsafe { (context.vtable().GetData)(context.as_raw(), read.as_raw(), null_mut(), 0, 0) };
-        let mut poll = QueryPoll::new(now());
-        while !poll.check(now(), |_| answer())? {
-            spin_loop();
-        }
-        Ok(())
+    pub(super) fn read_done(&mut self) -> Result<bool, HRESULT> {
+        let Some(poll) = &mut self.reading else {
+            return Ok(true);
+        };
+        poll.check(now(), |flush| ask(&self.read, &self.gpu.context, flush))
     }
 
-    /// Presents the back buffer.
-    pub(super) fn present(&self) -> HRESULT {
+    /// Waits until Direct3D 11 is done with everything drawn before the last present.
+    #[cfg(test)]
+    pub(super) fn wait_read(&self) {
+        while !query_done(ask(&self.read, &self.gpu.context, true)).unwrap() {}
+    }
+
+    /// Marks everything drawn so far for [`Self::read_done`], then presents the back buffer.
+    /// The present sends the mark to the GPU, so checks of it do not have to flush.
+    pub(super) fn present(&mut self) -> HRESULT {
+        self.reading = Some(QueryPoll::new(now()));
+        unsafe { self.gpu.context.End(&self.read) };
         #[cfg(test)]
         if let Err(refusal) = PRESENTS.check() {
             return refusal;
@@ -468,4 +485,16 @@ impl Scaler {
         unsafe { self.gpu.context.Unmap(&staging, 0) };
         pixels
     }
+}
+
+/// The answer of `query` on `context`. This does not wait.
+fn ask(query: &ID3D11Query, context: &ID3D11DeviceContext, flush: bool) -> HRESULT {
+    #[cfg(test)]
+    if let Err(not_yet) = READS.check() {
+        return not_yet;
+    }
+
+    let flags = if flush { 0 } else { D3D11_ASYNC_GETDATA_DONOTFLUSH.0 };
+    // This uses the vtable because the binding's method does not distinguish `S_FALSE` from other successes.
+    unsafe { (context.vtable().GetData)(context.as_raw(), query.as_raw(), null_mut(), 0, flags.cast_unsigned()) }
 }
