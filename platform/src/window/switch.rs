@@ -781,7 +781,8 @@ mod tests {
         window_style,
     };
     use crate::session::settle;
-    use crate::test_support::{DPI, create_window, register_class};
+    use crate::size_u32;
+    use crate::test_support::{DPI, claim_screen, create_window, register_class};
     use crate::thread::MainToken;
     use neopatch_policy::config::{Config, Frame, Resolution};
     use neopatch_policy::display::{Rect, Size};
@@ -797,7 +798,8 @@ mod tests {
     };
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyState, KEYEVENTF_KEYUP, SetKeyboardState, VK_ESCAPE, VK_F10, VK_MENU, VK_RETURN, keybd_event,
+        GetKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, SetKeyboardState,
+        VK_ESCAPE, VK_F10, VK_MENU, VK_RETURN,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursor, GetForegroundWindow, HTBOTTOMRIGHT, HTCAPTION,
@@ -981,12 +983,11 @@ mod tests {
         settle(Config::default(), Resolution::R640x480);
     }
 
-    /// Creates a visible top-level window.
+    /// Moves the thread to a new desktop. This does nothing after the first call.
     ///
-    /// The first call moves the thread to a new desktop. Tests run in parallel as separate processes, so on a shared desktop,
-    /// another test's window could take the foreground or cover the pointer. Wine keeps the window order, the foreground window,
-    /// and the pointer's position per desktop.
-    fn window(class: *const u16, style: u32, rect: Rect) -> HWND {
+    /// Tests run in parallel as separate processes, so on a shared desktop, another test's window could take the foreground
+    /// or cover the pointer. Wine keeps the window order, the foreground window, and the pointer's position per desktop.
+    fn enter_own_desktop() {
         static OWN_DESKTOP: Once = Once::new();
         OWN_DESKTOP.call_once(|| {
             let name: Vec<_> = format!("neopatch test {}", process_id())
@@ -1001,6 +1002,11 @@ mod tests {
                 "a thread without a window can move to it"
             );
         });
+    }
+
+    /// Creates a visible top-level window on the thread's own desktop.
+    fn window(class: *const u16, style: u32, rect: Rect) -> HWND {
+        enter_own_desktop();
         create_window(class, WS_EX_APPWINDOW, style | WS_VISIBLE, rect)
     }
 
@@ -1083,7 +1089,14 @@ mod tests {
 
     /// Presses or releases a key like the keyboard. The input goes to the thread's desktop.
     fn press(key: u16, flags: u32) {
-        unsafe { keybd_event(u8::try_from(key).unwrap(), 0, flags, 0) };
+        let input = INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT { wVk: key, dwFlags: flags, ..KEYBDINPUT::default() },
+            },
+        };
+        let sent = unsafe { SendInput(1, &raw const input, size_u32::<INPUT>().cast_signed()) };
+        assert_eq!(sent, 1, "the thread's desktop receives input");
     }
 
     /// Sends `WM_GETDPISCALEDSIZE` with an initial size of 1x1. Returns the result and the size.
@@ -1316,9 +1329,14 @@ mod tests {
 
     #[test]
     fn chord_with_key_presses() {
+        claim_screen();
+        enter_own_desktop();
+        // Wine releases simulated keys when the pointer enters a window, so the pointer starts inside every shape of this one.
+        // Wine only moves the pointer if the desktop has another position for it. A new desktop has (0, 0).
+        assert_ne!(unsafe { SetCursorPos(400, 400) }, 0);
         let hwnd = framed(w!("played game"), count_key_presses);
         let desktop = unsafe { GetThreadDesktop(GetCurrentThreadId()) }.addr();
-        // Simulated input goes to one desktop for all tests, so no other test can use it while the tests run in parallel.
+        // Simulated input only goes to the input desktop.
         assert_ne!(unsafe { SwitchDesktop(without_provenance_mut(desktop)) }, 0);
         bring_to_front(hwnd);
         press(VK_MENU, 0);

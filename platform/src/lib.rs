@@ -3,6 +3,7 @@
 #![feature(fn_static)]
 #![feature(nonpoison_mutex, sync_nonpoison)]
 #![feature(thread_local)]
+#![cfg_attr(test, feature(once_cell_try_insert))]
 
 mod ansi;
 pub mod boot;
